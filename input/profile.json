@@ -40,5 +40,14 @@
   "company_priority_list": [],
   "work_authorization": "Yes",
   "willing_to_relocate": true,
-  "remote_work": true
+  "remote_work": true,
+  "notice_period": "30 Days",
+  "current_ctc": "600000",
+  "expected_ctc": "1000000",
+  "custom_answers": {
+    "notice": "30 days",
+    "current ctc": "600000",
+    "expected ctc": "1000000",
+    "gpa": "8.5"
+  }
 }

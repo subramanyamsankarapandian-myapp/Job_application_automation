@@ -30,6 +30,7 @@ def check_files():
     files = {
         "input/profile.json": "Profile settings and search criteria",
         "config.json": "System-wide parameters",
+        "applications.db": "SQLite application memory database",
     }
     all_ok = True
     for path, desc in files.items():
@@ -47,6 +48,16 @@ def check_files():
         print(f"  [ OK ] File: {resume_file} (Candidate Base Resume)")
     else:
         print("  [FAIL] File: input/resume.pdf or input/resume.docx (Candidate Base Resume NOT found)")
+        all_ok = False
+        
+    # Check ATS modules directory
+    ats_dir = "ats"
+    if os.path.exists(ats_dir) and os.path.isdir(ats_dir):
+        # List files in ats
+        ats_files = [f for f in os.listdir(ats_dir) if f.endswith(".py")]
+        print(f"  [ OK ] Directory: {ats_dir} (Modular ATS scripts detected: {len(ats_files)} files)")
+    else:
+        print("  [FAIL] Directory: ats (Modular ATS automation directory NOT found)")
         all_ok = False
         
     return all_ok

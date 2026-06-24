@@ -377,6 +377,216 @@ def generate_tailored_resume(resume_data, jd_text, company_name, role_name):
     
     return pdf_path
 
+def llm_cover_letter_body(resume_data, jd_text, company_name, role_name):
+    gemini_key = os.environ.get("GEMINI_API_KEY")
+    openai_key = os.environ.get("OPENAI_API_KEY")
+    
+    # Candidate details
+    first_job = resume_data["experience"][0] if resume_data["experience"] else {}
+    current_company = first_job.get("company", "Company")
+    current_role = first_job.get("role", "Professional")
+    clean_current_role = re.split(r'[-–—:]', current_role)[0].strip()
+    years, months, years_down = resume_parser.calculate_experience_duration(resume_data["experience"])
+    exp_str = f"{years_down}+ years" if years_down > 0 else f"{months} months"
+    
+    skills_list = []
+    for cat, sks in resume_data["skills"].items():
+        if cat != "Soft Skills":
+            skills_list.extend(sks)
+    skills_sample = ", ".join(skills_list)
+    
+    prompt = f"""You are a professional ATS resume writer. Write a customized cover letter body (paragraphs only) for:
+Job Title: {role_name}
+Company Name: {company_name}
+Candidate Current Role: {clean_current_role} at {current_company}
+Candidate Experience: {exp_str}
+Candidate Skills: {skills_sample}
+Target Job Description: {jd_text}
+
+Rules:
+1. Write 3 paragraphs of highly tailored content.
+2. Focus on matching skills and experience keywords.
+3. Do NOT fabricate any certifications, experience, or skills. Only use details from the candidate's skills and experience lists.
+4. Output ONLY the paragraphs of the cover letter body text (no headers, no salutations like 'Dear Hiring Manager', no dates, no signatures)."""
+
+    if gemini_key:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={gemini_key}"
+        headers = {"Content-Type": "application/json"}
+        data = {
+            "contents": [
+                {
+                    "parts": [
+                        {"text": prompt}
+                    ]
+                }
+            ]
+        }
+        try:
+            req = urllib.request.Request(url, data=json.dumps(data).encode("utf-8"), headers=headers)
+            with urllib.request.urlopen(req, timeout=15) as res:
+                response = json.loads(res.read().decode("utf-8"))
+                text = response["candidates"][0]["content"]["parts"][0]["text"].strip()
+                if text:
+                    print("LLM (Gemini) successfully tailored the cover letter body.")
+                    return text
+        except Exception as e:
+            print(f"Gemini cover letter call failed: {e}")
+            
+    elif openai_key:
+        url = "https://api.openai.com/v1/chat/completions"
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {openai_key}"
+        }
+        data = {
+            "model": "gpt-4o-mini",
+            "messages": [
+                {"role": "system", "content": "You are a professional resume writer."},
+                {"role": "user", "content": prompt}
+            ],
+            "max_tokens": 300,
+            "temperature": 0.3
+        }
+        try:
+            req = urllib.request.Request(url, data=json.dumps(data).encode("utf-8"), headers=headers)
+            with urllib.request.urlopen(req, timeout=15) as res:
+                response = json.loads(res.read().decode("utf-8"))
+                text = response["choices"][0]["message"]["content"].strip()
+                if text:
+                    print("LLM (OpenAI) successfully tailored the cover letter body.")
+                    return text
+        except Exception as e:
+            print(f"OpenAI cover letter call failed: {e}")
+            
+    return None
+
+def template_cover_letter_body(resume_data, jd_text, company_name, role_name):
+    first_job = resume_data["experience"][0] if resume_data["experience"] else {}
+    current_company = first_job.get("company", "Company")
+    current_role = first_job.get("role", "Professional")
+    clean_current_role = re.split(r'[-–—:]', current_role)[0].strip()
+    
+    years, months, years_down = resume_parser.calculate_experience_duration(resume_data["experience"])
+    exp_str = f"{years_down}+ years" if years_down > 0 else f"{months} months"
+    
+    skills_list = []
+    for cat, sks in resume_data["skills"].items():
+        if cat != "Soft Skills":
+            skills_list.extend(sks)
+    skills_sample = ", ".join([s.replace("(Basic)", "").replace("(Monitoring)", "").strip() for s in skills_list[:4]])
+    
+    body = (
+        f"I am writing to express my strong interest in the {role_name} position at {company_name}. "
+        f"As a {clean_current_role} with {exp_str} of professional experience, I specialize in "
+        f"designing, building, and maintaining technical workflows and data systems.\n\n"
+        f"In my previous roles (including my tenure at {current_company}), I have developed robust practical skills in "
+        f"{skills_sample}. I am highly experienced in analyzing system requirements, troubleshooting workflow failures, "
+        f"performing root cause analysis, and implementing process improvements. My background aligns perfectly with the "
+        f"qualifications outlined in your job posting.\n\n"
+        f"I am excited about the opportunity to bring my technical expertise and problem-solving mindset to your team. "
+        f"Thank you for your time and consideration."
+    )
+    return body
+
+def build_docx_cover_letter(personal_info, company_name, role_name, body_text, output_docx_path):
+    doc = docx.Document()
+    
+    # Page setup
+    sections = doc.sections
+    for section in sections:
+        section.top_margin = Inches(0.75)
+        section.bottom_margin = Inches(0.75)
+        section.left_margin = Inches(0.75)
+        section.right_margin = Inches(0.75)
+        
+    # Header: Name, Contact
+    p_header = doc.add_paragraph()
+    p_header.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p_header.paragraph_format.space_after = Pt(2)
+    run_name = p_header.add_run(personal_info["name"].upper() + "\n")
+    set_font(run_name, size_pt=18, color=COLOR_PRIMARY, bold=True)
+    
+    p_contact = doc.add_paragraph()
+    p_contact.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p_contact.paragraph_format.space_after = Pt(12)
+    contact_details = f"Phone: {personal_info['phone']}  |  Email: {personal_info['email']}\nLocation: {personal_info['location']}"
+    run_contact = p_contact.add_run(contact_details)
+    set_font(run_contact, size_pt=9.5, color=COLOR_SECONDARY)
+    
+    # Date
+    p_date = doc.add_paragraph()
+    p_date.paragraph_format.space_after = Pt(12)
+    run_date = p_date.add_run(datetime.date.today().strftime("%B %d, %Y"))
+    set_font(run_date, size_pt=10)
+    
+    # Recipient
+    p_rec = doc.add_paragraph()
+    p_rec.paragraph_format.space_after = Pt(12)
+    run_rec = p_rec.add_run(f"Hiring Team\n{company_name}")
+    set_font(run_rec, size_pt=10, bold=True)
+    
+    # Salutation
+    p_sal = doc.add_paragraph()
+    p_sal.paragraph_format.space_after = Pt(12)
+    run_sal = p_sal.add_run("Dear Hiring Manager,")
+    set_font(run_sal, size_pt=10)
+    
+    # Body
+    body_paragraphs = body_text.split("\n\n")
+    for para in body_paragraphs:
+        if para.strip():
+            p_body = doc.add_paragraph()
+            p_body.paragraph_format.space_after = Pt(10)
+            p_body.paragraph_format.line_spacing = 1.15
+            run_body = p_body.add_run(para.strip())
+            set_font(run_body, size_pt=10)
+            
+    # Sign-off
+    p_sign = doc.add_paragraph()
+    p_sign.paragraph_format.space_before = Pt(12)
+    p_sign.paragraph_format.space_after = Pt(4)
+    run_sign = p_sign.add_run("Sincerely,\n\n" + personal_info["name"])
+    set_font(run_sign, size_pt=10)
+    
+    doc.save(output_docx_path)
+
+def generate_tailored_cover_letter(resume_data, jd_text, company_name, role_name):
+    # Ensure output folder exists
+    output_dir = os.path.join("output", "generated_resumes")
+    os.makedirs(output_dir, exist_ok=True)
+    
+    # Sanitize file names
+    safe_company = re.sub(r'[^a-zA-Z0-9_]', '', company_name.replace(" ", "_"))
+    safe_role = re.sub(r'[^a-zA-Z0-9_]', '', role_name.replace(" ", "_"))
+    
+    base_filename = f"CoverLetter_{safe_company}_{safe_role}"
+    docx_path = os.path.join(output_dir, f"{base_filename}.docx")
+    pdf_path = os.path.join(output_dir, f"{base_filename}.pdf")
+    
+    # Reuse generated cover letters if possible
+    if os.path.exists(pdf_path) and os.path.exists(docx_path):
+        print(f"Reusing existing tailored cover letter: {pdf_path}")
+        return pdf_path
+        
+    body = llm_cover_letter_body(resume_data, jd_text, company_name, role_name)
+    if not body:
+        body = template_cover_letter_body(resume_data, jd_text, company_name, role_name)
+        
+    build_docx_cover_letter(
+        personal_info=resume_data["personal_info"],
+        company_name=company_name,
+        role_name=role_name,
+        body_text=body,
+        output_docx_path=docx_path
+    )
+    
+    success = convert_docx_to_pdf(docx_path, pdf_path)
+    if not success:
+        # Fallback to copy docx or empty placeholder if word com fails, but word com is active here
+        raise RuntimeError(f"Word COM conversion to PDF failed for {pdf_path}")
+        
+    return pdf_path
+
 if __name__ == "__main__":
     # Test execution
     test_json = "input/resume_data.json"
@@ -386,5 +596,8 @@ if __name__ == "__main__":
         test_jd = "Looking for a Data Engineer with experience in Snowflake, Databricks, Python, and SQL."
         pdf_res = generate_tailored_resume(data, test_jd, "TestCompany", "Data Engineer")
         print(f"Tailored resume file path: {pdf_res}")
+        pdf_cl = generate_tailored_cover_letter(data, test_jd, "TestCompany", "Data Engineer")
+        print(f"Tailored cover letter file path: {pdf_cl}")
     else:
         print(f"Error: {test_json} not found. Run resume_parser.py first.")
+

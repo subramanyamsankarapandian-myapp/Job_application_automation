@@ -7,9 +7,21 @@ import datetime
 import socket
 import winsound
 import json
+import sqlite3
+import importlib
 from playwright.sync_api import sync_playwright
 import tailor_resume
 import resume_parser
+import db
+import question_engine
+
+# Dynamic loading of ATS automation handlers
+ats_modules = {}
+for p in ['workday', 'greenhouse', 'lever', 'oracle', 'successfactors', 'icims', 'smartrecruiters', 'taleo', 'ashby', 'jobvite']:
+    try:
+        ats_modules[p] = importlib.import_module(f"ats.{p}")
+    except Exception as e:
+        print(f"Warning: Could not import ATS module {p}: {e}")
 
 # Ensure console supports Unicode characters on Windows
 sys.stdout.reconfigure(encoding='utf-8')
@@ -79,6 +91,10 @@ class JobAppAgent:
         self.load_applied_jobs()
 
     def load_applied_jobs(self):
+        # 1. Initialize SQLite Database
+        db.init_db()
+        
+        # 2. Load from CSV
         if os.path.exists(self.csv_path):
             try:
                 with open(self.csv_path, mode='r', encoding='utf-8') as f:
@@ -99,9 +115,26 @@ class JobAppAgent:
                                     job_id_match = re.search(r'currentJobId=(\d+)', url)
                                     if job_id_match:
                                         self.applied_jobs.add(job_id_match.group(1))
-                print(f"Loaded {len(self.applied_jobs)} processed jobs/jobIds for duplicate protection.")
             except Exception as e:
                 print(f"Warning: Could not read {self.csv_path} for duplicate protection: {e}")
+
+        # 3. Load from SQLite Database
+        try:
+            apps = db.get_applications()
+            for app in apps:
+                comp = app["company"].strip().lower()
+                role = app["role"].strip().lower()
+                url = app["job_url"].strip().lower()
+                status = app["status"].lower()
+                if status in ['submitted', 'applied', 'pending review', 'needs review', 'approved']:
+                    self.applied_jobs.add((comp, role))
+                    job_id_match = re.search(r'currentjobid=(\d+)', url) or re.search(r'/view/(\d+)', url)
+                    if job_id_match:
+                        self.applied_jobs.add(job_id_match.group(1))
+                    self.applied_jobs.add(url)
+            print(f"Loaded duplicate protection database. Total entries: {len(self.applied_jobs)}")
+        except Exception as e:
+            print(f"Warning: Could not read from SQLite DB for duplicate protection: {e}")
 
     def append_to_csv(self, company, role, location, score, explanation, resume_ver, url, status, failure_reason="N/A"):
         file_exists = os.path.exists(self.csv_path)
@@ -117,51 +150,42 @@ class JobAppAgent:
         try:
             today_str = datetime.date.today().strftime("%Y-%m-%d")
             
-            # Read all applications
             jobs_found = 0
-            jobs_evaluated = 0
-            jobs_applied = 0
-            jobs_skipped = 0
+            easy_apply_jobs = 0
+            external_apply_jobs = 0
+            ats_counts = {}
+            apps_submitted = 0
             failures = 0
-            top_match_jobs = []
             
-            if os.path.exists(self.csv_path):
-                with open(self.csv_path, mode='r', encoding='utf-8') as f:
-                    reader = csv.reader(f)
-                    next(reader, None) # skip header
-                    for row in reader:
-                        if not row:
-                            continue
-                        date_val = row[0].split()[0]
-                        if date_val == today_str:
-                            jobs_found += 1
-                            jobs_evaluated += 1
-                            status = row[8].lower()
-                            if "submitted" in status or "applied" in status:
-                                jobs_applied += 1
-                            elif "skipped" in status:
-                                jobs_skipped += 1
-                            elif "failed" in status:
-                                failures += 1
-                                
-                            score_str = row[4].replace("%", "")
-                            try:
-                                score = int(score_str)
-                                if score >= 70:
-                                    top_match_jobs.append(f"{row[1]} - {row[2]} ({score}%)")
-                            except ValueError:
-                                pass
-            
-            success_rate = (jobs_applied / max(1, jobs_applied + failures)) * 100
-            top_match_str = " | ".join(top_match_jobs[:5]) if top_match_jobs else "None"
+            # Read from SQLite applications database for accurate daily statistics
+            apps = db.get_applications()
+            for app in apps:
+                date_val = app["date_applied"].split()[0]
+                if date_val == today_str:
+                    jobs_found += 1
+                    ats = app["ats_platform"]
+                    if ats == "LinkedIn Easy Apply":
+                        easy_apply_jobs += 1
+                    else:
+                        external_apply_jobs += 1
+                        ats_counts[ats] = ats_counts.get(ats, 0) + 1
+                        
+                    status = app["status"].lower()
+                    if status in ["submitted", "applied"]:
+                        apps_submitted += 1
+                    elif status == "failed":
+                        failures += 1
+                        
+            success_rate = (apps_submitted / max(1, apps_submitted + failures)) * 100
+            ats_breakdown = ", ".join([f"{k}: {v}" for k, v in ats_counts.items()]) if ats_counts else "None"
             
             # Write to daily_report.csv
             report_exists = os.path.exists(self.daily_report_path)
             with open(self.daily_report_path, mode='a', newline='', encoding='utf-8') as f:
                 writer = csv.writer(f)
                 if not report_exists:
-                    writer.writerow(["Date", "Jobs Found", "Jobs Evaluated", "Jobs Applied", "Jobs Skipped", "Failures", "Success Rate (%)", "Top Matching Roles"])
-                writer.writerow([today_str, jobs_found, jobs_evaluated, jobs_applied, jobs_skipped, failures, f"{success_rate:.1f}", top_match_str])
+                    writer.writerow(["Date", "Jobs Found", "Easy Apply Jobs", "External Apply Jobs", "ATS Breakdown", "Applications Submitted", "Failures", "Success Rate (%)"])
+                writer.writerow([today_str, jobs_found, easy_apply_jobs, external_apply_jobs, ats_breakdown, apps_submitted, failures, f"{success_rate:.1f}"])
         except Exception as e:
             print(f"Failed to generate daily report: {e}")
 
@@ -737,20 +761,25 @@ Sincerely,
                     print(f"Qualified! Match Score: {score}%. ({explanation}) Initiating Easy Apply...")
                     stats["top_jobs"].append({"company": company, "role": title, "score": score})
                     
-                    # Easy Apply Click
+                    # Easy Apply Click vs External Apply Click Check
                     details_pane = page.locator(".jobs-search__job-details, .jobs-details, #job-details").first
                     apply_btn = details_pane.locator("button.jobs-apply-button:has-text('Easy Apply'), button[aria-label*='Easy Apply'], button:has-text('Easy Apply')").first
-                    if not apply_btn.is_visible():
-                        print("Skipping: Easy Apply button not visible (already applied or links externally).")
-                        self.append_to_csv(company, title, location, score, explanation, "N/A", page.url, "Skipped", "Easy Apply button not visible")
+                    ext_apply_btn = details_pane.locator("button.jobs-apply-button:not(:has-text('Easy Apply')), a.jobs-apply-button:not(:has-text('Easy Apply')), [class*='jobs-apply-button']:not(:has-text('Easy Apply'))").first
+                    
+                    if apply_btn.is_visible():
+                        self.apply_to_job(page, apply_btn, company, title, score, explanation, location, jd_text, job_id)
+                        jobs_processed += 1
+                    elif ext_apply_btn.is_visible():
+                        self.handle_external_job(page, ext_apply_btn, company, title, score, explanation, jd_text, job_id)
+                        jobs_processed += 1
+                    else:
+                        print("Skipping: No apply button visible (already applied or closed).")
+                        self.append_to_csv(company, title, location, score, explanation, "N/A", page.url, "Skipped", "Apply button not visible")
                         stats["skipped"] += 1
                         self.applied_jobs.add((comp_lower, title_lower))
                         if job_id:
                             self.applied_jobs.add(job_id)
                         continue
-                        
-                    self.apply_to_job(page, apply_btn, company, title, score, explanation, location, jd_text, job_id)
-                    jobs_processed += 1
                     if jobs_processed >= max_jobs:
                         break
                         
@@ -834,16 +863,44 @@ Sincerely,
                     
                     review_mode = self.profile.get("review_mode", True)
                     if review_mode:
-                        print("\n" + "="*60)
-                        print("SAFETY PAUSE (REVIEW_MODE): Application is ready for submission.")
-                        print("Please verify everything in the Microsoft Edge window.")
-                        print("Type 'cancel' in the terminal to discard, or press ENTER to submit.")
-                        print("="*60)
-                        self.play_alert()
-                        ans = input("[Press ENTER to submit, or type 'cancel']: ").strip().lower()
+                        # Queue in SQLite DB
+                        db.add_application(
+                            job_url=page.url,
+                            company=company,
+                            role=role,
+                            ats_platform="LinkedIn Easy Apply",
+                            resume_used=os.path.basename(tailored_pdf_abs),
+                            cover_letter_used=os.path.basename(cl_path_abs),
+                            status="Pending Review",
+                            match_score=score,
+                            match_explanation=explanation
+                        )
                         
-                        if ans == 'cancel':
-                            print("Application cancelled by user.")
+                        print(f"\n============================================================")
+                        print(f"SAFETY PAUSE (REVIEW_MODE): Easy Apply application queued.")
+                        print(f"Please open http://localhost:5000 in your browser to approve or reject.")
+                        print(f"============================================================\n")
+                        self.play_alert()
+                        
+                        approved = False
+                        while True:
+                            apps = db.get_applications()
+                            app = None
+                            for a in apps:
+                                if a["job_url"] == page.url:
+                                    app = a
+                                    break
+                            if app:
+                                status = app["status"]
+                                if status == "Approved":
+                                    approved = True
+                                    break
+                                elif status == "Rejected" or status == "Skipped":
+                                    break
+                            time.sleep(2)
+                            
+                        if not approved:
+                            print("Application cancelled/skipped via dashboard.")
                             close_btn = modal.locator("button[aria-label*='Dismiss']").first
                             if close_btn.is_visible():
                                 self.safe_click(page, close_btn)
@@ -852,11 +909,24 @@ Sincerely,
                                 if confirm_btn.is_visible():
                                     self.safe_click(page, confirm_btn)
                             stats["needs_review"] += 1
-                            self.append_to_csv(company, role, location, score, explanation, os.path.basename(tailored_pdf_abs), page.url, "Needs Review")
+                            db.add_application(page.url, company, role, "LinkedIn Easy Apply", os.path.basename(tailored_pdf_abs), os.path.basename(cl_path_abs), "Skipped", score, explanation)
+                            self.append_to_csv(company, role, location, score, explanation, os.path.basename(tailored_pdf_abs), page.url, "Skipped")
                             self.applied_jobs.add((company.strip().lower(), role.strip().lower()))
                             if job_id:
                                 self.applied_jobs.add(job_id)
                             return
+                    else:
+                        db.add_application(
+                            job_url=page.url,
+                            company=company,
+                            role=role,
+                            ats_platform="LinkedIn Easy Apply",
+                            resume_used=os.path.basename(tailored_pdf_abs),
+                            cover_letter_used=os.path.basename(cl_path_abs),
+                            status="Submitted",
+                            match_score=score,
+                            match_explanation=explanation
+                        )
                             
                     # Trigger submit
                     self.safe_click(page, submit_btn)
@@ -897,6 +967,181 @@ Sincerely,
         print("Error: Exceeded max steps for Easy Apply modal.")
         stats["failed"] += 1
         self.append_to_csv(company, role, location, score, explanation, os.path.basename(tailored_pdf_abs), page.url, "Failed", "Exceeded max steps")
+
+    def handle_external_job(self, page, ext_apply_btn, company, title, score, explanation, jd_text, job_id=""):
+        try:
+            print(f"External Apply job detected: '{title}' at '{company}'. Discovering landing page...")
+            
+            # Click apply and expect a new tab/page to open
+            with page.context.expect_page() as new_page_info:
+                self.safe_click(page, ext_apply_btn)
+            ext_page = new_page_info.value
+            ext_page.wait_for_load_state("domcontentloaded")
+            time.sleep(3)
+            ext_url = ext_page.url
+            
+            # Detect ATS platform name & confidence
+            ats_name, confidence = self.detect_ats_platform(ext_url, ext_page)
+            print(f"Detected ATS Platform: {ats_name} (Confidence: {confidence:.2f})")
+            
+            # Generate premium tailored resume and cover letter
+            tailored_resume_path = tailor_resume.generate_tailored_resume(self.resume_data, jd_text, company, title)
+            tailored_cover_letter_path = tailor_resume.generate_tailored_cover_letter(self.resume_data, jd_text, company, title)
+            
+            # Record details to external_jobs.csv
+            self.append_to_external_csv(company, title, ext_url, ats_name, score)
+            
+            # Queue in applications.db with status 'Pending Review'
+            db.add_application(
+                job_url=ext_url,
+                company=company,
+                role=title,
+                ats_platform=ats_name,
+                resume_used=os.path.basename(tailored_resume_path),
+                cover_letter_used=os.path.basename(tailored_cover_letter_path),
+                status="Pending Review",
+                match_score=score,
+                match_explanation=explanation
+            )
+            
+            self.applied_jobs.add((company.strip().lower(), title.strip().lower()))
+            if job_id:
+                self.applied_jobs.add(job_id)
+            self.write_daily_report()
+            
+            # Auto-submit if review mode is disabled
+            review_mode = self.profile.get("review_mode", True)
+            if not review_mode and ats_name.lower() in ats_modules:
+                print(f"Fully Automated Mode: Autofilling and submitting {ats_name} application...")
+                ats_modules[ats_name.lower()].apply(
+                    page=ext_page,
+                    job_details={"title": title, "company": company, "url": ext_url},
+                    candidate_profile=self.profile,
+                    resume_pdf_path=tailored_resume_path,
+                    cover_letter_pdf_path=tailored_cover_letter_path
+                )
+                db.add_application(
+                    job_url=ext_url,
+                    company=company,
+                    role=title,
+                    ats_platform=ats_name,
+                    resume_used=os.path.basename(tailored_resume_path),
+                    cover_letter_used=os.path.basename(tailored_cover_letter_path),
+                    status="Submitted",
+                    match_score=score,
+                    match_explanation=explanation
+                )
+            else:
+                if review_mode:
+                    self.wait_for_dashboard_approval(
+                        page=ext_page,
+                        url=ext_url,
+                        company=company,
+                        role=title,
+                        score=score,
+                        explanation=explanation,
+                        ats_name=ats_name,
+                        tailored_resume_path=tailored_resume_path,
+                        tailored_cover_letter_path=tailored_cover_letter_path
+                    )
+            
+            ext_page.close()
+        except Exception as e:
+            print(f"Failed handling external apply: {e}")
+            self.log_error("external_apply", e, page.url, title, company, page)
+
+    def detect_ats_platform(self, url, page):
+        url_lower = url.lower()
+        ats_domains = {
+            "myworkdayjobs.com": "Workday",
+            "greenhouse.io": "Greenhouse",
+            "lever.co": "Lever",
+            "oraclecloud.com": "Oracle",
+            "successfactors.com": "SuccessFactors",
+            "icims.com": "iCIMS",
+            "smartrecruiters.com": "SmartRecruiters",
+            "taleo.net": "Taleo",
+            "ashbyhq.com": "Ashby",
+            "jobvite.com": "Jobvite"
+        }
+        for domain, name in ats_domains.items():
+            if domain in url_lower:
+                return name, 1.0
+                
+        try:
+            html = page.content().lower()
+            if "workday" in html: return "Workday", 0.8
+            if "greenhouse" in html: return "Greenhouse", 0.8
+            if "lever" in html: return "Lever", 0.8
+            if "successfactors" in html: return "SuccessFactors", 0.8
+            if "icims" in html: return "iCIMS", 0.8
+            if "smartrecruiters" in html: return "SmartRecruiters", 0.8
+            if "taleo" in html: return "Taleo", 0.8
+            if "ashby" in html: return "Ashby", 0.8
+            if "jobvite" in html: return "Jobvite", 0.8
+        except Exception:
+            pass
+            
+        return "Unknown", 0.0
+
+    def append_to_external_csv(self, company, role, url, ats, score):
+        reports_dir = os.path.join("output", "reports")
+        os.makedirs(reports_dir, exist_ok=True)
+        ext_csv_path = os.path.join(reports_dir, "external_jobs.csv")
+        file_exists = os.path.exists(ext_csv_path)
+        with open(ext_csv_path, mode='a', newline='', encoding='utf-8') as f:
+            writer = csv.writer(f)
+            if not file_exists:
+                writer.writerow(["Date", "Company", "Job Title", "URL", "ATS Platform", "Match Score"])
+            date_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            writer.writerow([date_str, company, role, url, ats, f"{score}%"])
+
+    def wait_for_dashboard_approval(self, page, url, company, role, score, explanation, ats_name, tailored_resume_path, tailored_cover_letter_path):
+        print(f"\n============================================================")
+        print(f"SAFETY PAUSE (REVIEW_MODE): Queueing '{role}' at '{company}' in Dashboard.")
+        print(f"Please open http://localhost:5000 in your browser to approve or reject.")
+        print(f"============================================================\n")
+        self.play_alert()
+        
+        while True:
+            apps = db.get_applications()
+            app = None
+            for a in apps:
+                if a["job_url"] == url:
+                    app = a
+                    break
+            
+            if app:
+                status = app["status"]
+                if status == "Approved":
+                    print("Dashboard Approved! Autofilling external application fields...")
+                    
+                    if ats_name.lower() in ats_modules:
+                        try:
+                            ats_modules[ats_name.lower()].apply(
+                                page=page,
+                                job_details={"title": role, "company": company, "url": url},
+                                candidate_profile=self.profile,
+                                resume_pdf_path=tailored_resume_path,
+                                cover_letter_pdf_path=tailored_cover_letter_path
+                            )
+                        except Exception as apply_err:
+                            print(f"ATS application autofill failed: {apply_err}")
+                            
+                    print("Form autofill complete. Please verify and submit in the Edge browser window.")
+                    self.play_alert()
+                    input("[Submit application in browser, then press ENTER here to record as Submitted]")
+                    db.add_application(url, company, role, ats_name, os.path.basename(tailored_resume_path), os.path.basename(tailored_cover_letter_path), "Submitted", score, explanation)
+                    self.append_to_csv(company, role, "External", score, explanation, os.path.basename(tailored_resume_path), url, "Submitted")
+                    break
+                    
+                elif status == "Rejected" or status == "Skipped":
+                    print("Dashboard Cancelled/Skipped. Skipping external job.")
+                    db.add_application(url, company, role, ats_name, os.path.basename(tailored_resume_path), os.path.basename(tailored_cover_letter_path), "Skipped", score, explanation)
+                    self.append_to_csv(company, role, "External", score, explanation, os.path.basename(tailored_resume_path), url, "Skipped")
+                    break
+                    
+            time.sleep(2)
 
     def fill_step_fields(self, page, resume_path, cl_path):
         modal = page.locator(".jobs-easy-apply-modal, [class*='easy-apply-modal']").first
@@ -1022,9 +1267,11 @@ Sincerely,
             elif "phone" in label_lower or "mobile" in label_lower:
                 self.fill_text_field(modal, inp, self.resume_data["personal_info"]["phone"])
             elif "notice period" in label_lower or "notice" in label_lower:
-                self.ask_user_for_field(page, label_text, inp)
+                ans = question_engine.answer_question(label_text, self.profile, self.resume_data, self.exp_years)
+                self.fill_text_field(modal, inp, ans)
             elif "salary" in label_lower or "ctc" in label_lower or "compensation" in label_lower:
-                self.ask_user_for_field(page, label_text, inp)
+                ans = question_engine.answer_question(label_text, self.profile, self.resume_data, self.exp_years)
+                self.fill_text_field(modal, inp, ans)
             elif "location" in label_lower or "city" in label_lower or "address" in label_lower:
                 self.fill_text_field(modal, inp, self.resume_data["personal_info"]["location"].split(",")[0])
             elif "experience" in label_lower or "years of" in label_lower:
@@ -1056,7 +1303,8 @@ Sincerely,
                 clean_role = re.split(r'[-–—:]', current_role)[0].strip()
                 self.fill_text_field(modal, inp, clean_role)
             else:
-                self.ask_user_for_field(page, label_text, inp)
+                ans = question_engine.answer_question(label_text, self.profile, self.resume_data, self.exp_years)
+                self.fill_text_field(modal, inp, ans)
 
         # 5. Handle Select Dropdowns
         selects = modal.locator("select")
@@ -1105,14 +1353,21 @@ Sincerely,
                         if "no" in txt:
                             selected_val = v
                             break
-                elif "notice period" in label_lower or "salary" in label_lower or "ctc" in label_lower:
-                    self.ask_user_for_field(page, label_text, sel)
-                    continue
                 
                 if selected_val:
                     sel.select_option(value=selected_val)
                 else:
-                    self.ask_user_for_field(page, label_text, sel)
+                    ans = question_engine.answer_question(label_text, self.profile, self.resume_data, self.exp_years)
+                    matched_opt = None
+                    for v, txt in zip(opt_values, opt_texts):
+                        if ans.lower() in txt.lower() or txt.lower() in ans.lower():
+                            matched_opt = v
+                            break
+                    if matched_opt:
+                        sel.select_option(value=matched_opt)
+                    else:
+                        if len(opt_values) > 1:
+                            sel.select_option(value=opt_values[1])
             except Exception as e:
                 print(f"Failed to handle select dropdown: {e}")
 
