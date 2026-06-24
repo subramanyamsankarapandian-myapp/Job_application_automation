@@ -5,7 +5,28 @@ def normalize_text(text):
     return re.sub(r'\s+', ' ', text).strip().lower()
 
 def answer_question(question_text, profile, resume_data, exp_years=4):
+    # Self-healing fallback if resume_data is missing skills (e.g. when ATS modules pass candidate_profile)
+    if not isinstance(resume_data, dict) or "skills" not in resume_data:
+        import os
+        import json
+        if os.path.exists("input/resume_data.json"):
+            try:
+                with open("input/resume_data.json", "r", encoding="utf-8") as f:
+                    resume_data = json.load(f)
+            except Exception:
+                pass
+                
+    # Calculate experience dynamically if we got loaded resume_data but default exp_years
+    if isinstance(resume_data, dict) and "experience" in resume_data and exp_years == 4:
+        try:
+            import resume_parser
+            years, months, years_down = resume_parser.calculate_experience_duration(resume_data["experience"])
+            exp_years = years_down
+        except Exception:
+            pass
+
     q_norm = normalize_text(question_text)
+
     
     # 1. Notice Period
     if "notice" in q_norm or "how soon" in q_norm or "start date" in q_norm or "availability" in q_norm:

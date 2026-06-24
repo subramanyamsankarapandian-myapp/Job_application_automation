@@ -2,7 +2,6 @@ import http.server
 import socketserver
 import json
 import os
-import urllib.parse
 import db
 
 PORT = 5000
@@ -13,13 +12,26 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        # 1. API Endpoint: Get all applications
+        # 1. API Endpoint: Get stats
+        if self.path == "/api/stats":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            try:
+                stats = db.get_dashboard_stats()
+                stats["top_skills"] = db.get_top_skills_applied()
+                self.wfile.write(json.dumps(stats).encode("utf-8"))
+            except Exception as e:
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+            return
+
+        # 2. API Endpoint: Get all applications
         if self.path == "/api/applications":
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
-            
             try:
                 apps = db.get_applications()
                 self.wfile.write(json.dumps(apps).encode("utf-8"))
@@ -27,7 +39,7 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
                 self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
             return
 
-        # 2. Default: Serve HTML UI
+        # 3. Default: Serve HTML UI
         if self.path == "/" or self.path == "/index.html":
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -35,11 +47,9 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(self.get_html_content().encode("utf-8"))
             return
             
-        # Call super for static files if any, or return 404
         self.send_error(404, "File not found")
 
     def do_POST(self):
-        # API Endpoint: Update application action
         if self.path == "/api/action":
             content_length = int(self.headers['Content-Length'])
             post_data = self.rfile.read(content_length)
@@ -50,14 +60,14 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
                 action = data.get("action") # 'approve', 'reject', 'skip'
                 
                 status_map = {
-                    "approve": "Approved",
-                    "reject": "Rejected",
-                    "skip": "Skipped"
+                    "approve": "SUCCESS", # Update to SUCCESS when approved
+                    "reject": "FAILED",
+                    "skip": "SKIPPED"
                 }
                 
                 new_status = status_map.get(action.lower())
                 if new_status and app_id:
-                    db.update_status(app_id, new_status)
+                    db.update_status(app_id, new_status, "Dashboard action " + action)
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Access-Control-Allow-Origin", "*")
@@ -88,13 +98,13 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>AI Job Acquisition Dashboard</title>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;700&display=swap" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <style>
         :root {
             --bg-color: #0b0f19;
-            --card-bg: rgba(22, 30, 49, 0.7);
+            --card-bg: rgba(22, 30, 49, 0.75);
             --border-color: rgba(255, 255, 255, 0.08);
             --primary: #4f46e5;
-            --primary-glow: rgba(79, 70, 229, 0.3);
             --success: #10b981;
             --warning: #f59e0b;
             --danger: #ef4444;
@@ -141,14 +151,14 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
             -webkit-text-fill-color: transparent;
         }
 
-        .stats-bar {
-            display: flex;
+        .grid-stats {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
             gap: 1.5rem;
             margin-bottom: 2rem;
         }
 
         .stat-card {
-            flex: 1;
             background: var(--card-bg);
             border: 1px solid var(--border-color);
             border-radius: 12px;
@@ -158,34 +168,85 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
             flex-direction: column;
             gap: 0.5rem;
             box-shadow: 0 4px 30px rgba(0, 0, 0, 0.2);
+            transition: all 0.3s;
+        }
+
+        .stat-card:hover {
+            transform: translateY(-2px);
+            border-color: rgba(79, 70, 229, 0.2);
         }
 
         .stat-val {
             font-size: 2rem;
             font-weight: 700;
-            color: var(--text-main);
         }
 
         .stat-lbl {
-            font-size: 0.9rem;
+            font-size: 0.85rem;
             color: var(--text-muted);
             text-transform: uppercase;
             letter-spacing: 1px;
         }
 
-        .queues-container {
+        .charts-container {
             display: grid;
-            grid-template-columns: 1fr;
-            gap: 2rem;
+            grid-template-columns: 2fr 1fr;
+            gap: 1.5rem;
+            margin-bottom: 2rem;
         }
 
-        .queue-section {
+        @media (max-width: 900px) {
+            .charts-container {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        .chart-box {
             background: var(--card-bg);
             border: 1px solid var(--border-color);
             border-radius: 16px;
             padding: 1.5rem;
             backdrop-filter: blur(12px);
-            box-shadow: 0 4px 30px rgba(0, 0, 0, 0.3);
+        }
+
+        .list-box {
+            background: var(--card-bg);
+            border: 1px solid var(--border-color);
+            border-radius: 16px;
+            padding: 1.5rem;
+            backdrop-filter: blur(12px);
+            display: flex;
+            flex-direction: column;
+            gap: 1rem;
+        }
+
+        .list-title {
+            font-size: 1.2rem;
+            font-weight: 600;
+            border-bottom: 1px solid var(--border-color);
+            padding-bottom: 0.5rem;
+        }
+
+        .skills-list {
+            list-style: none;
+            display: flex;
+            flex-direction: column;
+            gap: 0.6rem;
+        }
+
+        .skill-item {
+            display: flex;
+            justify-content: space-between;
+            font-size: 0.95rem;
+        }
+
+        .queues-container {
+            background: var(--card-bg);
+            border: 1px solid var(--border-color);
+            border-radius: 16px;
+            padding: 1.5rem;
+            backdrop-filter: blur(12px);
+            margin-bottom: 2rem;
         }
 
         .queue-title {
@@ -205,6 +266,10 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
             font-weight: 600;
         }
 
+        .badge-success { background: rgba(16, 185, 129, 0.15); color: var(--success); }
+        .badge-warning { background: rgba(245, 158, 11, 0.15); color: var(--warning); }
+        .badge-danger { background: rgba(239, 68, 68, 0.15); color: var(--danger); }
+
         .job-card {
             background: rgba(15, 23, 42, 0.4);
             border: 1px solid var(--border-color);
@@ -220,7 +285,6 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
         .job-card:hover {
             transform: translateY(-2px);
             border-color: rgba(79, 70, 229, 0.4);
-            box-shadow: 0 8px 20px rgba(0, 0, 0, 0.4);
         }
 
         .job-info {
@@ -232,7 +296,6 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
         .job-role {
             font-size: 1.2rem;
             font-weight: 600;
-            color: var(--text-main);
         }
 
         .job-company {
@@ -241,34 +304,6 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
             display: flex;
             align-items: center;
             gap: 0.5rem;
-        }
-
-        .job-meta {
-            display: flex;
-            gap: 1rem;
-            font-size: 0.85rem;
-            color: var(--text-muted);
-        }
-
-        .match-score {
-            font-weight: 700;
-            padding: 0.2rem 0.5rem;
-            border-radius: 6px;
-        }
-
-        .score-high {
-            background: rgba(16, 185, 129, 0.15);
-            color: var(--success);
-        }
-
-        .score-med {
-            background: rgba(245, 158, 11, 0.15);
-            color: var(--warning);
-        }
-
-        .score-low {
-            background: rgba(239, 68, 68, 0.15);
-            color: var(--danger);
         }
 
         .action-btns {
@@ -296,16 +331,6 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
             box-shadow: 0 0 12px rgba(16, 185, 129, 0.4);
         }
 
-        .btn-reject {
-            background: var(--danger);
-            color: #ffffff;
-        }
-
-        .btn-reject:hover {
-            background: #dc2626;
-            box-shadow: 0 0 12px rgba(239, 68, 68, 0.4);
-        }
-
         .btn-skip {
             background: rgba(255, 255, 255, 0.08);
             color: var(--text-main);
@@ -314,6 +339,25 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
 
         .btn-skip:hover {
             background: rgba(255, 255, 255, 0.15);
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 1rem;
+        }
+
+        th, td {
+            padding: 1rem;
+            text-align: left;
+            border-bottom: 1px solid var(--border-color);
+        }
+
+        th {
+            color: var(--text-muted);
+            font-weight: 600;
+            font-size: 0.9rem;
+            text-transform: uppercase;
         }
 
         .empty-state {
@@ -334,12 +378,6 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
             box-shadow: 0 10px 25px rgba(0,0,0,0.5);
             z-index: 1000;
             display: none;
-            animation: slideIn 0.3s ease;
-        }
-
-        @keyframes slideIn {
-            from { transform: translateY(100px); opacity: 0; }
-            to { transform: translateY(0); opacity: 1; }
         }
     </style>
 </head>
@@ -347,104 +385,204 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
     <div class="container">
         <header>
             <div>
-                <h1>Autonomous Job Acquisition</h1>
-                <p style="color: var(--text-muted); margin-top: 0.25rem;">Command & Control Portal</p>
+                <h1>Job Acquisition Command & Control</h1>
+                <p style="color: var(--text-muted); margin-top: 0.25rem;">Real-time Metrics & Decision Dashboard</p>
             </div>
             <div id="status-connection" style="color: var(--success); font-weight: 600; display: flex; align-items: center; gap: 0.5rem;">
                 <span style="height: 10px; width: 10px; background-color: var(--success); border-radius: 50%; display: inline-block;"></span>
-                Live Connected
+                Systems Operational
             </div>
         </header>
 
-        <div class="stats-bar">
+        <!-- Stats widgets -->
+        <div class="grid-stats">
             <div class="stat-card">
-                <span class="stat-val" id="count-pending">0</span>
-                <span class="stat-lbl">Pending Review</span>
+                <span class="stat-val" id="val-today">0</span>
+                <span class="stat-lbl">Today's Applications</span>
             </div>
             <div class="stat-card">
-                <span class="stat-val" id="count-submitted">0</span>
-                <span class="stat-lbl">Submitted Applications</span>
+                <span class="stat-val" id="val-week">0</span>
+                <span class="stat-lbl">This Week</span>
             </div>
             <div class="stat-card">
-                <span class="stat-val" id="count-skipped">0</span>
-                <span class="stat-lbl">Skipped / Cancelled</span>
+                <span class="stat-val" id="val-month">0</span>
+                <span class="stat-lbl">This Month</span>
+            </div>
+            <div class="stat-card">
+                <span class="stat-val" id="val-rate">0%</span>
+                <span class="stat-lbl">Success Rate</span>
+            </div>
+            <div class="stat-card">
+                <span class="stat-val" id="val-score">0%</span>
+                <span class="stat-lbl">Avg Match Score</span>
             </div>
         </div>
 
-        <div class="queues-container">
-            <div class="queue-section">
-                <div class="queue-title">
-                    <span>Application Queue</span>
-                    <span class="badge" id="badge-count">0 Pending</span>
-                </div>
-                <div id="queue-list">
-                    <div class="empty-state">No pending applications found in the queue database.</div>
-                </div>
+        <div class="grid-stats">
+            <div class="stat-card" style="border-left: 4px solid var(--success);">
+                <span class="stat-val" id="val-success">0</span>
+                <span class="stat-lbl">Success applications</span>
             </div>
+            <div class="stat-card" style="border-left: 4px solid var(--danger);">
+                <span class="stat-val" id="val-failed">0</span>
+                <span class="stat-lbl">Failed</span>
+            </div>
+            <div class="stat-card" style="border-left: 4px solid var(--warning);">
+                <span class="stat-val" id="val-pending">0</span>
+                <span class="stat-lbl">Manual review queue</span>
+            </div>
+            <div class="stat-card" style="border-left: 4px solid var(--text-muted);">
+                <span class="stat-val" id="val-duplicate">0</span>
+                <span class="stat-lbl">Duplicates caught</span>
+            </div>
+        </div>
+
+        <!-- Trend graph and Top Skills -->
+        <div class="charts-container">
+            <div class="chart-box">
+                <h3 style="margin-bottom: 1rem;">Application Trend (Last 7 Days)</h3>
+                <canvas id="trendChart" style="max-height: 250px;"></canvas>
+            </div>
+            <div class="list-box">
+                <h3 class="list-title">Top Matched Skills</h3>
+                <ul class="skills-list" id="skills-container">
+                    <li class="empty-state">No matching skills calculated yet</li>
+                </ul>
+            </div>
+        </div>
+
+        <!-- Decision Queue -->
+        <div class="queues-container">
+            <div class="queue-title">
+                <span>Manual Review Queue</span>
+                <span class="badge" id="badge-count">0 Pending</span>
+            </div>
+            <div id="queue-list">
+                <div class="empty-state">No pending applications in queue.</div>
+            </div>
+        </div>
+
+        <!-- Recent applications -->
+        <div class="queues-container">
+            <div class="queue-title">Recent Activity Logs</div>
+            <table id="activity-table">
+                <thead>
+                    <tr>
+                        <th>Date</th>
+                        <th>Company</th>
+                        <th>Job Title</th>
+                        <th>ATS Type</th>
+                        <th>Match Score</th>
+                        <th>Status</th>
+                    </tr>
+                </thead>
+                <tbody id="activity-tbody">
+                    <tr>
+                        <td colspan="6" class="empty-state">No recent activity detected</td>
+                    </tr>
+                </tbody>
+            </table>
         </div>
     </div>
 
-    <div class="toast" id="toast-msg">Action performed successfully!</div>
+    <div class="toast" id="toast-msg">Action processed.</div>
 
     <script>
-        async function fetchApplications() {
+        let myChart = null;
+
+        async function refreshDashboard() {
             try {
-                const res = await fetch('/api/applications');
-                const apps = await res.json();
-                renderQueue(apps);
+                // 1. Fetch stats
+                const statsRes = await fetch('/api/stats');
+                const stats = await statsRes.json();
+                
+                document.getElementById("val-today").innerText = stats.today || 0;
+                document.getElementById("val-week").innerText = stats.week || 0;
+                document.getElementById("val-month").innerText = stats.month || 0;
+                document.getElementById("val-rate").innerText = `${stats.success_rate || 0}%`;
+                document.getElementById("val-score").innerText = `${stats.avg_score || 0}%`;
+                
+                document.getElementById("val-success").innerText = stats.success_count || 0;
+                document.getElementById("val-failed").innerText = stats.failed_count || 0;
+                document.getElementById("val-pending").innerText = stats.pending_count || 0;
+                document.getElementById("val-duplicate").innerText = stats.duplicate_count || 0;
+                
+                // Render top skills
+                const skillsContainer = document.getElementById("skills-container");
+                if (stats.top_skills && stats.top_skills.length > 0) {
+                    skillsContainer.innerHTML = stats.top_skills.map(sk => `
+                        <li class="skill-item">
+                            <span>${sk.skill}</span>
+                            <span style="font-weight: 600; color: var(--success);">${sk.count} applications</span>
+                        </li>
+                    `).join('');
+                } else {
+                    skillsContainer.innerHTML = '<li class="empty-state">No matched skills parsed.</li>';
+                }
+
+                // Render Chart
+                renderChart(stats.trend || []);
+
+                // 2. Fetch all applications (for queue and logs table)
+                const appsRes = await fetch('/api/applications');
+                const apps = await appsRes.json();
+                
+                renderQueuesAndLogs(apps);
             } catch (err) {
-                console.error("Failed to fetch applications:", err);
+                console.error("Dashboard refresh error: ", err);
             }
         }
 
-        function renderQueue(apps) {
+        function renderQueuesAndLogs(apps) {
             const queueList = document.getElementById("queue-list");
             const badgeCount = document.getElementById("badge-count");
-            const countPending = document.getElementById("count-pending");
-            const countSubmitted = document.getElementById("count-submitted");
-            const countSkipped = document.getElementById("count-skipped");
+            
+            const pending = apps.filter(a => a.status === 'MANUAL_REQUIRED');
+            badgeCount.innerText = `${pending.length} Pending`;
 
-            const pendingApps = apps.filter(a => a.status === 'Pending Review');
-            const submittedApps = apps.filter(a => a.status === 'Submitted' || a.status === 'Applied');
-            const skippedApps = apps.filter(a => a.status === 'Skipped' || a.status === 'Rejected');
-
-            countPending.innerText = pendingApps.length;
-            countSubmitted.innerText = submittedApps.length;
-            countSkipped.innerText = skippedApps.length;
-            badgeCount.innerText = `${pendingApps.length} Pending`;
-
-            if (pendingApps.length === 0) {
-                queueList.innerHTML = '<div class="empty-state">No pending applications found in the queue. Waiting for agent...</div>';
-                return;
+            if (pending.length === 0) {
+                queueList.innerHTML = '<div class="empty-state">No pending applications in queue. Waiting for agent...</div>';
+            } else {
+                queueList.innerHTML = pending.map(app => `
+                    <div class="job-card">
+                        <div class="job-info">
+                            <div class="job-role">${app.job_title}</div>
+                            <div class="job-company">
+                                ${app.company} 
+                                <span class="badge badge-success">${app.match_score}% Match</span>
+                                <span class="badge" style="background: rgba(255,255,255,0.08);">${app.application_type}</span>
+                            </div>
+                            <div style="font-size: 0.85rem; color: var(--text-muted); margin-top: 0.3rem;">
+                                URL: <a href="${app.application_url}" target="_blank" class="link">View Posting</a> | Resume: ${app.resume_used}
+                            </div>
+                        </div>
+                        <div class="action-btns">
+                            <button class="btn-approve" onclick="performAction(${app.id}, 'approve')">Approve</button>
+                            <button class="btn-skip" onclick="performAction(${app.id}, 'skip')">Skip</button>
+                        </div>
+                    </div>
+                `).join('');
             }
 
-            queueList.innerHTML = '';
-            pendingApps.forEach(app => {
-                const scoreClass = app.match_score >= 80 ? 'score-high' : (app.match_score >= 70 ? 'score-med' : 'score-low');
-                
-                const card = document.createElement("div");
-                card.className = "job-card";
-                card.innerHTML = `
-                    <div class="job-info">
-                        <div class="job-role">${app.role}</div>
-                        <div class="job-company">
-                            ${app.company} 
-                            <span class="match-score ${scoreClass}">${app.match_score}% Match</span>
-                            <span class="badge" style="background: rgba(255,255,255,0.08); font-size: 0.75rem;">${app.ats_platform}</span>
-                        </div>
-                        <div class="job-meta">
-                            <span>URL: <a href="${app.job_url}" target="_blank" style="color: #818cf8; text-decoration: none;">View Posting</a></span>
-                            <span>| Resume: ${app.resume_used || 'Tailored Resume PDF'}</span>
-                        </div>
-                    </div>
-                    <div class="action-btns">
-                        <button class="btn-approve" onclick="performAction(${app.id}, 'approve')">Approve</button>
-                        <button class="btn-skip" onclick="performAction(${app.id}, 'skip')">Skip</button>
-                        <button class="btn-reject" onclick="performAction(${app.id}, 'reject')">Reject</button>
-                    </div>
-                `;
-                queueList.appendChild(card);
-            });
+            // Render logs table (showing all entries)
+            const tbody = document.getElementById("activity-tbody");
+            if (apps.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="6" class="empty-state">No recent activity detected</td></tr>';
+            } else {
+                tbody.innerHTML = apps.map(app => {
+                    const badgeClass = app.status === 'SUCCESS' ? 'badge-success' : (app.status === 'MANUAL_REQUIRED' ? 'badge-warning' : 'badge-danger');
+                    return `
+                    <tr>
+                        <td>${app.date}</td>
+                        <td>${app.company}</td>
+                        <td>${app.job_title}</td>
+                        <td>${app.application_type}</td>
+                        <td>${app.match_score}%</td>
+                        <td><span class="badge ${badgeClass}">${app.status}</span></td>
+                    </tr>
+                    `;
+                }).join('');
+            }
         }
 
         async function performAction(appId, action) {
@@ -456,13 +594,13 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
                 });
                 const result = await res.json();
                 if (result.success) {
-                    showToast(`Application successfully ${result.new_status}!`);
-                    fetchApplications();
+                    showToast(`Application set to ${result.new_status}!`);
+                    refreshDashboard();
                 } else {
-                    alert("Error: " + result.error);
+                    alert("Action failed: " + result.error);
                 }
             } catch (err) {
-                console.error("Action error:", err);
+                console.error("Action error: ", err);
             }
         }
 
@@ -470,14 +608,72 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
             const toast = document.getElementById("toast-msg");
             toast.innerText = msg;
             toast.style.display = 'block';
-            setTimeout(() => {
-                toast.style.display = 'none';
-            }, 3000);
+            setTimeout(() => { toast.style.display = 'none'; }, 3000);
         }
 
-        // Poll every 2 seconds
-        fetchApplications();
-        setInterval(fetchApplications, 2000);
+        function renderChart(trendData) {
+            const ctx = document.getElementById('trendChart').getContext('2d');
+            const labels = trendData.map(d => d.date);
+            const totalData = trendData.map(d => d.total);
+            const successData = trendData.map(d => d.success);
+
+            if (myChart) {
+                myChart.data.labels = labels;
+                myChart.data.datasets[0].data = totalData;
+                myChart.data.datasets[1].data = successData;
+                myChart.update();
+                return;
+            }
+
+            myChart = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    labels: labels,
+                    datasets: [
+                        {
+                            label: 'Total Attempts',
+                            data: totalData,
+                            borderColor: '#818cf8',
+                            backgroundColor: 'rgba(129, 140, 248, 0.1)',
+                            borderWidth: 2,
+                            fill: true,
+                            tension: 0.3
+                        },
+                        {
+                            label: 'Successful Submissions',
+                            data: successData,
+                            borderColor: '#10b981',
+                            backgroundColor: 'rgba(16, 185, 129, 0.1)',
+                            borderWidth: 2,
+                            fill: true,
+                            tension: 0.3
+                        }
+                    ]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    scales: {
+                        y: {
+                            beginAtZero: true,
+                            grid: { color: 'rgba(255,255,255,0.05)' },
+                            ticks: { color: '#9ca3af' }
+                        },
+                        x: {
+                            grid: { color: 'rgba(255,255,255,0.05)' },
+                            ticks: { color: '#9ca3af' }
+                        }
+                    },
+                    plugins: {
+                        legend: { labels: { color: '#f3f4f6' } }
+                    }
+                }
+            });
+        }
+
+        // Auto update loop every 2 seconds
+        refreshDashboard();
+        setInterval(refreshDashboard, 2000);
     </script>
 </body>
 </html>
@@ -488,11 +684,11 @@ def run_server():
     handler = DashboardHandler
     socketserver.TCPServer.allow_reuse_address = True
     with socketserver.TCPServer(("", PORT), handler) as httpd:
-        print(f"Review Dashboard Server running on http://localhost:{PORT}")
+        print(f"Upgraded Dashboard Server running on http://localhost:{PORT}")
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:
-            print("\nShutting down Dashboard Server.")
+            print("\nShutting down dashboard.")
             httpd.server_close()
 
 if __name__ == "__main__":

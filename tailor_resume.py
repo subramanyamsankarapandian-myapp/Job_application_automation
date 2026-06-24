@@ -2,6 +2,7 @@ import os
 import json
 import re
 import datetime
+import time
 import urllib.request
 import docx
 from docx.shared import Pt, Inches, RGBColor
@@ -355,8 +356,9 @@ def generate_tailored_resume(resume_data, jd_text, company_name, role_name):
     
     # Reuse generated resumes if possible
     if os.path.exists(pdf_path) and os.path.exists(docx_path):
-        print(f"Reusing existing tailored resume: {pdf_path}")
-        return pdf_path
+        if os.path.getsize(pdf_path) > 1024:
+            print(f"Reusing existing tailored resume: {pdf_path}")
+            return pdf_path
         
     summary, skills, experience, projects, match_count, total_count = tailor_resume_data(resume_data, jd_text)
     
@@ -372,8 +374,8 @@ def generate_tailored_resume(resume_data, jd_text, company_name, role_name):
     )
     
     success = convert_docx_to_pdf(docx_path, pdf_path)
-    if not success:
-        raise RuntimeError(f"Word COM conversion to PDF failed for {pdf_path}")
+    if not success or not os.path.exists(pdf_path) or os.path.getsize(pdf_path) <= 1024:
+        raise RuntimeError(f"Word COM conversion to PDF failed or produced invalid file: {pdf_path}")
     
     return pdf_path
 
@@ -565,8 +567,9 @@ def generate_tailored_cover_letter(resume_data, jd_text, company_name, role_name
     
     # Reuse generated cover letters if possible
     if os.path.exists(pdf_path) and os.path.exists(docx_path):
-        print(f"Reusing existing tailored cover letter: {pdf_path}")
-        return pdf_path
+        if os.path.getsize(pdf_path) > 1024:
+            print(f"Reusing existing tailored cover letter: {pdf_path}")
+            return pdf_path
         
     body = llm_cover_letter_body(resume_data, jd_text, company_name, role_name)
     if not body:
@@ -581,11 +584,29 @@ def generate_tailored_cover_letter(resume_data, jd_text, company_name, role_name
     )
     
     success = convert_docx_to_pdf(docx_path, pdf_path)
-    if not success:
-        # Fallback to copy docx or empty placeholder if word com fails, but word com is active here
-        raise RuntimeError(f"Word COM conversion to PDF failed for {pdf_path}")
+    if not success or not os.path.exists(pdf_path) or os.path.getsize(pdf_path) <= 1024:
+        raise RuntimeError(f"Word COM conversion to PDF failed or produced invalid file: {pdf_path}")
         
     return pdf_path
+
+def cleanup_old_resumes():
+    output_dir = os.path.join("output", "generated_resumes")
+    if not os.path.exists(output_dir):
+        return
+    now = time.time()
+    deleted_count = 0
+    for filename in os.listdir(output_dir):
+        file_path = os.path.join(output_dir, filename)
+        if os.path.isfile(file_path):
+            # Check if older than 7 days
+            if now - os.path.getmtime(file_path) > 7 * 24 * 3600:
+                try:
+                    os.remove(file_path)
+                    deleted_count += 1
+                except Exception as e:
+                    print(f"Could not remove old resume file {file_path}: {e}")
+    if deleted_count > 0:
+        print(f"Cleaned up {deleted_count} temporary resume/cover letter files older than 7 days.")
 
 if __name__ == "__main__":
     # Test execution

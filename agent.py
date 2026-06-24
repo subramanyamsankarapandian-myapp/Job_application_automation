@@ -2,18 +2,51 @@ import os
 import sys
 import csv
 import re
-import time
+import asyncio
 import datetime
 import socket
 import winsound
 import json
-import sqlite3
+import random
 import importlib
-from playwright.sync_api import sync_playwright
+import logging
+from playwright.async_api import async_playwright, Page, Locator
 import tailor_resume
 import resume_parser
 import db
 import question_engine
+from errors import (
+    LinkedInError,
+    EasyApplyError,
+    ExternalApplyError,
+    ResumeError,
+    UploadError
+)
+
+# Set up logging directories and custom loggers
+os.makedirs("logs", exist_ok=True)
+
+# Standard logging configuration
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(levelname)s - %(message)s',
+    handlers=[
+        logging.FileHandler("logs/application.log", encoding="utf-8"),
+        logging.StreamHandler(sys.stdout)
+    ]
+)
+
+logger = logging.getLogger("platform")
+
+def log_error_to_file(log_type, exception, url, title, company):
+    log_path = "logs/errors.log"
+    timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    msg = f"{timestamp} - ERROR - Type: {log_type} - Msg: {exception} - Job: {title} at {company} - URL: {url}\n"
+    try:
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(msg)
+    except Exception as e:
+        print(f"Failed writing to errors.log: {e}")
 
 # Dynamic loading of ATS automation handlers
 ats_modules = {}
@@ -21,7 +54,7 @@ for p in ['workday', 'greenhouse', 'lever', 'oracle', 'successfactors', 'icims',
     try:
         ats_modules[p] = importlib.import_module(f"ats.{p}")
     except Exception as e:
-        print(f"Warning: Could not import ATS module {p}: {e}")
+        logger.warning(f"Could not import ATS module {p}: {e}")
 
 # Ensure console supports Unicode characters on Windows
 sys.stdout.reconfigure(encoding='utf-8')
@@ -40,61 +73,52 @@ stats = {
     "resumes_generated": []
 }
 
-def load_json_file(path):
-    if not os.path.exists(path):
-        return None
-    with open(path, "r", encoding="utf-8") as f:
-        return json.load(f)
-
 class JobAppAgent:
     def __init__(self):
-        # 1. Load Configurations
-        self.config = load_json_file("config.json")
-        if not self.config:
-            print("Error: config.json not found in root directory.")
-            sys.exit(1)
-            
-        self.profile = load_json_file("input/profile.json")
-        if not self.profile:
-            print("Error: input/profile.json not found.")
-            sys.exit(1)
-            
-        # 2. Auto-parse resume at startup if source exists
-        self.resume_pdf_path = "input/resume.pdf"
-        self.resume_docx_path = "input/resume.docx"
+        self.config_path = "config.json"
+        self.profile_path = "input/profile.json"
+        self.csv_path = "applications.csv"
         
-        # Run parser to ensure input/resume_data.json is fresh
-        if os.path.exists(self.resume_pdf_path):
-            resume_parser.run_parser(self.resume_pdf_path)
-        elif os.path.exists(self.resume_docx_path):
-            resume_parser.run_parser(self.resume_docx_path)
+        # Load configs
+        self.config = self.load_json_file(self.config_path)
+        self.profile = self.load_json_file(self.profile_path)
+        
+        # Load resume data
+        resume_pdf_path = "input/resume.pdf"
+        resume_data_path = "input/resume_data.json"
+        
+        # Pre-parse resume if JSON doesn't exist
+        if not os.path.exists(resume_data_path) and os.path.exists(resume_pdf_path):
+            print("Resume JSON not found. Running parser...")
+            try:
+                resume_parser.parse_resume(resume_pdf_path)
+            except Exception as e:
+                print(f"Warning: Automatic resume parsing failed: {e}")
+                
+        self.resume_data = self.load_json_file(resume_data_path)
+        
+        # Calculate dynamic experience
+        if self.resume_data and "experience" in self.resume_data:
+            self.exp_years, self.exp_months, self.exp_years_down = resume_parser.calculate_experience_duration(self.resume_data["experience"])
         else:
-            print("Warning: No resume.pdf or resume.docx found in input/ directory. Using existing resume_data.json.")
+            self.exp_years, self.exp_months, self.exp_years_down = 4.0, 0, 4
             
-        self.resume_data = load_json_file("input/resume_data.json")
-        if not self.resume_data:
-            print("Error: input/resume_data.json not found and could not be generated.")
-            sys.exit(1)
-            
-        # 3. Calculate experience dynamically
-        self.exp_years, self.exp_months, self.exp_years_down = resume_parser.calculate_experience_duration(self.resume_data["experience"])
-        print(f"Candidate Dynamic Experience: {self.exp_years:.2f} years ({self.exp_years_down} years, {self.exp_months} months).")
-        
-        # 4. Set CSV Paths
-        self.reports_dir = os.path.join("output", "reports")
-        os.makedirs(self.reports_dir, exist_ok=True)
-        self.csv_path = os.path.join(self.reports_dir, "applications.csv")
-        self.daily_report_path = os.path.join(self.reports_dir, "daily_report.csv")
-        
-        # Load applied jobs for duplicate protection
         self.applied_jobs = set()
         self.load_applied_jobs()
 
+    def load_json_file(self, path):
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    return json.load(f)
+            except Exception as e:
+                logger.error(f"Error reading JSON file {path}: {e}")
+        return {}
+
     def load_applied_jobs(self):
-        # 1. Initialize SQLite Database
         db.init_db()
         
-        # 2. Load from CSV
+        # Load from CSV
         if os.path.exists(self.csv_path):
             try:
                 with open(self.csv_path, mode='r', encoding='utf-8') as f:
@@ -111,300 +135,420 @@ class JobAppAgent:
                                 url = row[url_idx].strip().lower() if len(row) > url_idx else ""
                                 self.applied_jobs.add((comp, role))
                                 if url:
-                                    # Extract jobId from URL for exact match
                                     job_id_match = re.search(r'currentJobId=(\d+)', url)
                                     if job_id_match:
                                         self.applied_jobs.add(job_id_match.group(1))
             except Exception as e:
-                print(f"Warning: Could not read {self.csv_path} for duplicate protection: {e}")
+                logger.warning(f"Could not read {self.csv_path} for duplicate protection: {e}")
 
-        # 3. Load from SQLite Database
+        # Load from SQLite
         try:
             apps = db.get_applications()
             for app in apps:
                 comp = app["company"].strip().lower()
-                role = app["role"].strip().lower()
-                url = app["job_url"].strip().lower()
+                role = app["job_title"].strip().lower()
+                url = app["application_url"].strip().lower()
                 status = app["status"].lower()
-                if status in ['submitted', 'applied', 'pending review', 'needs review', 'approved']:
+                job_id = app["job_id"]
+                if status in ['success', 'manual_required', 'submitted', 'applied', 'pending review', 'needs review', 'approved']:
                     self.applied_jobs.add((comp, role))
+                    if job_id:
+                        self.applied_jobs.add(str(job_id))
                     job_id_match = re.search(r'currentjobid=(\d+)', url) or re.search(r'/view/(\d+)', url)
                     if job_id_match:
                         self.applied_jobs.add(job_id_match.group(1))
                     self.applied_jobs.add(url)
-            print(f"Loaded duplicate protection database. Total entries: {len(self.applied_jobs)}")
+            logger.info(f"Loaded duplicate protection database. Total entries: {len(self.applied_jobs)}")
         except Exception as e:
-            print(f"Warning: Could not read from SQLite DB for duplicate protection: {e}")
+            logger.warning(f"Could not read from SQLite DB for duplicate protection: {e}")
 
     def append_to_csv(self, company, role, location, score, explanation, resume_ver, url, status, failure_reason="N/A"):
         file_exists = os.path.exists(self.csv_path)
-        with open(self.csv_path, mode='a', newline='', encoding='utf-8') as f:
-            writer = csv.writer(f)
-            if not file_exists:
-                writer.writerow(["Date", "Company", "Role", "Location", "Match Score", "Match Explanation", "Resume File", "Application URL", "Status", "Failure Reason"])
-            date_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            writer.writerow([date_str, company, role, location, f"{score}%", explanation, resume_ver, url, status, failure_reason])
-        self.write_daily_report()
-
-    def write_daily_report(self):
         try:
-            today_str = datetime.date.today().strftime("%Y-%m-%d")
-            
-            jobs_found = 0
-            easy_apply_jobs = 0
-            external_apply_jobs = 0
-            ats_counts = {}
-            apps_submitted = 0
-            failures = 0
-            
-            # Read from SQLite applications database for accurate daily statistics
-            apps = db.get_applications()
-            for app in apps:
-                date_val = app["date_applied"].split()[0]
-                if date_val == today_str:
-                    jobs_found += 1
-                    ats = app["ats_platform"]
-                    if ats == "LinkedIn Easy Apply":
-                        easy_apply_jobs += 1
-                    else:
-                        external_apply_jobs += 1
-                        ats_counts[ats] = ats_counts.get(ats, 0) + 1
-                        
-                    status = app["status"].lower()
-                    if status in ["submitted", "applied"]:
-                        apps_submitted += 1
-                    elif status == "failed":
-                        failures += 1
-                        
-            success_rate = (apps_submitted / max(1, apps_submitted + failures)) * 100
-            ats_breakdown = ", ".join([f"{k}: {v}" for k, v in ats_counts.items()]) if ats_counts else "None"
-            
-            # Write to daily_report.csv
-            report_exists = os.path.exists(self.daily_report_path)
-            with open(self.daily_report_path, mode='a', newline='', encoding='utf-8') as f:
+            with open(self.csv_path, mode='a', newline='', encoding='utf-8') as f:
                 writer = csv.writer(f)
-                if not report_exists:
-                    writer.writerow(["Date", "Jobs Found", "Easy Apply Jobs", "External Apply Jobs", "ATS Breakdown", "Applications Submitted", "Failures", "Success Rate (%)"])
-                writer.writerow([today_str, jobs_found, easy_apply_jobs, external_apply_jobs, ats_breakdown, apps_submitted, failures, f"{success_rate:.1f}"])
+                if not file_exists:
+                    writer.writerow(["Date", "Company", "Role", "Location", "Match Score", "Match Explanation", "Resume File", "Application URL", "Status", "Failure Reason"])
+                date_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                writer.writerow([date_str, company, role, location, f"{score}%", explanation, resume_ver, url, status, failure_reason])
         except Exception as e:
-            print(f"Failed to generate daily report: {e}")
+            logger.error(f"Error appending to CSV: {e}")
 
-    def capture_safe_screenshot(self, page, path):
-        if not self.config["logging"].get("save_screenshots", True):
-            return False
+    def generate_daily_html_report(self):
         try:
-            page.add_style_tag(content="* { font-family: Arial, sans-serif !important; }")
+            reports_dir = os.path.join("output", "reports")
+            os.makedirs(reports_dir, exist_ok=True)
+            report_path = os.path.join(reports_dir, "daily_report.html")
+            
+            stats_data = db.get_dashboard_stats()
+            top_skills = db.get_top_skills_applied()
+            
+            recent_apps = db.get_applications()[:15]
+            
+            # Formulate recent apps HTML rows
+            recent_rows = ""
+            for app in recent_apps:
+                badge_class = "badge-success" if app['status'] == 'SUCCESS' else ("badge-warning" if app['status'] == 'MANUAL_REQUIRED' else "badge-danger")
+                recent_rows += f"""
+                <tr>
+                    <td>{app['date']}</td>
+                    <td>{app['company']}</td>
+                    <td>{app['job_title']}</td>
+                    <td><span class="badge {badge_class}">{app['status']}</span></td>
+                    <td>{app['match_score']}%</td>
+                    <td><a href="{app['application_url']}" target="_blank" class="link">Link</a></td>
+                </tr>
+                """
+                
+            skills_list = ""
+            for item in top_skills:
+                skills_list += f"<li>{item['skill']}: {item['count']} times</li>"
+                
+            html_content = f"""<!DOCTYPE html>
+            <html lang="en">
+            <head>
+                <meta charset="UTF-8">
+                <title>Daily Job Acquisition Report</title>
+                <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;700&display=swap" rel="stylesheet">
+                <style>
+                    body {{
+                        background-color: #0b0f19;
+                        color: #f3f4f6;
+                        font-family: 'Outfit', sans-serif;
+                        padding: 30px;
+                        margin: 0;
+                    }}
+                    .container {{
+                        max-width: 1100px;
+                        margin: 0 auto;
+                    }}
+                    h1 {{
+                        font-size: 2.2rem;
+                        background: linear-gradient(to right, #a5b4fc, #818cf8, #34d399);
+                        -webkit-background-clip: text;
+                        -webkit-text-fill-color: transparent;
+                        margin-bottom: 30px;
+                    }}
+                    .grid {{
+                        display: grid;
+                        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+                        gap: 20px;
+                        margin-bottom: 40px;
+                    }}
+                    .card {{
+                        background: rgba(22, 30, 49, 0.7);
+                        border: 1px solid rgba(255, 255, 255, 0.08);
+                        border-radius: 12px;
+                        padding: 20px;
+                        text-align: center;
+                    }}
+                    .card-val {{
+                        font-size: 2rem;
+                        font-weight: 700;
+                        margin-bottom: 5px;
+                    }}
+                    .card-lbl {{
+                        color: #9ca3af;
+                        font-size: 0.9rem;
+                        text-transform: uppercase;
+                        letter-spacing: 1px;
+                    }}
+                    table {{
+                        width: 100%;
+                        border-collapse: collapse;
+                        margin-top: 20px;
+                        background: rgba(22, 30, 49, 0.4);
+                        border-radius: 12px;
+                        overflow: hidden;
+                    }}
+                    th, td {{
+                        padding: 15px;
+                        text-align: left;
+                        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+                    }}
+                    th {{
+                        background: rgba(79, 70, 229, 0.15);
+                        color: #e5e7eb;
+                    }}
+                    .badge {{
+                        padding: 4px 10px;
+                        border-radius: 12px;
+                        font-size: 0.8rem;
+                        font-weight: 600;
+                    }}
+                    .badge-success {{ background: rgba(16, 185, 129, 0.2); color: #10b981; }}
+                    .badge-warning {{ background: rgba(245, 158, 11, 0.2); color: #f59e0b; }}
+                    .badge-danger {{ background: rgba(239, 68, 68, 0.2); color: #ef4444; }}
+                    .link {{ color: #818cf8; text-decoration: none; }}
+                    .link:hover {{ text-decoration: underline; }}
+                </style>
+            </head>
+            <body>
+                <div class="container">
+                    <h1>Daily Metrics Report</h1>
+                    <div class="grid">
+                        <div class="card">
+                            <div class="card-val">{stats_data['today']}</div>
+                            <div class="card-lbl">Applied Today</div>
+                        </div>
+                        <div class="card">
+                            <div class="card-val">{stats_data['success_count']}</div>
+                            <div class="card-lbl">Success Count</div>
+                        </div>
+                        <div class="card">
+                            <div class="card-val">{stats_data['failed_count']}</div>
+                            <div class="card-lbl">Failed Count</div>
+                        </div>
+                        <div class="card">
+                            <div class="card-val">{stats_data['success_rate']}%</div>
+                            <div class="card-lbl">Success Rate</div>
+                        </div>
+                        <div class="card">
+                            <div class="card-val">{stats_data['avg_score']}%</div>
+                            <div class="card-lbl">Avg Match Score</div>
+                        </div>
+                    </div>
+                    
+                    <h2>Top Matched Skills</h2>
+                    <ul>{skills_list}</ul>
+                    
+                    <h2>Recent Attempt Details</h2>
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Date</th>
+                                <th>Company</th>
+                                <th>Role</th>
+                                <th>Status</th>
+                                <th>Match Score</th>
+                                <th>Link</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {recent_rows}
+                        </tbody>
+                    </table>
+                </div>
+            </body>
+            </html>
+            """
+            with open(report_path, "w", encoding="utf-8") as f:
+                f.write(html_content)
+            try:
+                with open("daily_report.html", "w", encoding="utf-8") as f:
+                    f.write(html_content)
+            except Exception:
+                pass
+            logger.info("Automatically generated html daily report successfully.")
+        except Exception as e:
+            logger.error(f"Error creating HTML daily report: {e}")
+
+    async def capture_safe_screenshot(self, page, event_name):
+        try:
+            timestamp = datetime.datetime.now().strftime("%H%M%S")
+            date_dir = datetime.date.today().isoformat()
+            target_dir = os.path.join("screenshots", date_dir)
+            os.makedirs(target_dir, exist_ok=True)
+            screenshot_path = os.path.join(target_dir, f"{timestamp}_{event_name}.png")
+            
+            # Simple styles to avoid font issues
+            try:
+                await page.evaluate("() => { const s = document.createElement('style'); s.innerText = '* { font-family: Arial, sans-serif !important; }'; document.head.appendChild(s); }")
+            except Exception:
+                pass
+                
+            await page.screenshot(path=screenshot_path)
+            logger.info(f"Captured screenshot: {screenshot_path}")
+            return screenshot_path
+        except Exception as e:
+            logger.warning(f"Failed to capture safe screenshot: {e}")
+            return ""
+
+    async def random_mouse_movement(self, page):
+        try:
+            x = random.randint(100, 800)
+            y = random.randint(100, 600)
+            await page.mouse.move(x, y, steps=10)
         except Exception:
             pass
-        try:
-            page.screenshot(path=path, timeout=5000)
-            return True
-        except Exception as e:
-            print(f"Failed to capture safe screenshot: {e}")
-            return False
 
-    def log_error(self, log_type, exception, url, title, company, page=None):
-        os.makedirs("logs", exist_ok=True)
-        os.makedirs("screenshots", exist_ok=True)
-        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        screenshot_path = "N/A"
-        
-        if page:
-            safe_company = re.sub(r'[^a-zA-Z0-9_]', '', company.replace(" ", "_"))
-            safe_role = re.sub(r'[^a-zA-Z0-9_]', '', title.replace(" ", "_"))
-            screenshot_filename = f"screenshots/failure_{safe_company}_{safe_role}_{timestamp}.png"
-            if self.capture_safe_screenshot(page, screenshot_filename):
-                screenshot_path = os.path.abspath(screenshot_filename)
+    async def handle_linkedin_overlays(self, page):
+        try:
+            # 1. Detect discard confirmation dialog using multiple selectors
+            discard_selectors = [
+                "[data-test-modal-id='data-test-easy-apply-discard-confirmation']",
+                "[data-test-easy-apply-discard-confirmation]",
+                "[class*='discard-confirmation']",
+                "div.artdeco-modal:has-text('Discard this application?')",
+                "div.artdeco-modal:has-text('discard')"
+            ]
+            
+            discard_dialog = None
+            for sel in discard_selectors:
+                loc = page.locator(sel).first
+                if await loc.is_visible():
+                    discard_dialog = loc
+                    break
+                    
+            if discard_dialog:
+                logger.info("Overlay Interceptor: Discard confirmation overlay detected. Cancelling discard...")
+                # Try finding any secondary action or keep applying buttons
+                cancel_btn_selectors = [
+                    "button:has-text('Cancel')",
+                    "button:has-text('Continue applying')",
+                    "button:has-text('Keep applying')",
+                    "button:has-text('Go back')",
+                    "[data-test-dialog-secondary-btn]",
+                    "button.artdeco-button--secondary"
+                ]
+                for btn_sel in cancel_btn_selectors:
+                    btn = discard_dialog.locator(btn_sel).first
+                    if await btn.is_visible():
+                        logger.info(f"Overlay Interceptor: Clicking button to dismiss discard: {btn_sel}")
+                        await btn.click()
+                        # Wait for discard confirmation modal to hide
+                        for _ in range(10):
+                            if not await discard_dialog.is_visible():
+                                break
+                            await page.wait_for_timeout(300)
+                        logger.info("Discard confirmation closed successfully.")
+                        return True
+
+            # 2. Check for generic warning alert modals / notification panels
+            alert_modal = page.locator("role=alertdialog, .artdeco-modal, [class*='dialog-container']").first
+            if await alert_modal.is_visible():
+                alert_text = await alert_modal.inner_text()
+                alert_text_lower = alert_text.lower()
                 
-        log_filename = f"logs/{log_type}_errors.log"
-        try:
-            with open(log_filename, "a", encoding="utf-8") as f:
-                date_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                f.write(f"[{date_str}] ERROR in {log_type}:\n")
-                f.write(f"Job: {title} at {company}\n")
-                f.write(f"URL: {url}\n")
-                f.write(f"Exception: {exception}\n")
-                f.write(f"Screenshot: {screenshot_path}\n")
-                f.write("-" * 50 + "\n")
+                # Check if it is a transient alert that is NOT the main Easy Apply modal
+                # The main Easy Apply modal typically contains "Easy Apply", "next", "review" or step titles.
+                # If it's a discard alert, or a small error dialog, we should close it.
+                is_easy_apply_main = "easy apply" in alert_text_lower and ("next" in alert_text_lower or "submit" in alert_text_lower or "review" in alert_text_lower)
+                
+                if not is_easy_apply_main:
+                    close_btn = alert_modal.locator("button[aria-label*='Dismiss'], button[aria-label*='Close'], button[class*='close'], .artdeco-modal__dismiss").first
+                    if await close_btn.is_visible():
+                        logger.info("Overlay Interceptor: Alert / notification popup detected. Dismissing...")
+                        await close_btn.click()
+                        await page.wait_for_timeout(1000)
+                        return True
         except Exception as e:
-            print(f"Failed to write to log file {log_filename}: {e}")
+            logger.warning(f"Error running handle_linkedin_overlays: {e}")
+        return False
 
-    def play_alert(self):
-        try:
-            winsound.Beep(1200, 300)
-            time.sleep(0.1)
-            winsound.Beep(1200, 300)
-        except Exception:
-            print("\a")
-
-    def generate_cover_letter(self, company, role):
-        name = self.resume_data["personal_info"]["name"]
-        email = self.resume_data["personal_info"]["email"]
-        phone = self.resume_data["personal_info"]["phone"]
-        location = self.resume_data["personal_info"]["location"]
+    async def safe_click(self, page, locator, timeout=5000):
+        # Apply anti-detection random delays before click
+        await asyncio.sleep(random.uniform(0.5, 1.2))
+        await self.random_mouse_movement(page)
         
-        first_job = self.resume_data["experience"][0] if self.resume_data["experience"] else {}
-        current_company = first_job.get("company", "Tata Consultancy Services")
-        current_role = first_job.get("role", "Data Engineer")
-        clean_current_role = re.split(r'[-–—:]', current_role)[0].strip()
-        
-        exp_str = f"{self.exp_years_down}+ years" if self.exp_years_down > 0 else f"{self.exp_months} months"
-        
-        # Pull candidate skills list
-        skills_list = []
-        for cat, sks in self.resume_data["skills"].items():
-            if cat != "Soft Skills":
-                skills_list.extend(sks)
-        skills_sample = ", ".join(skills_list[:4])
-        
-        text = f"""{name}
-{location} | Phone: {phone} | Email: {email}
-
-Dear Hiring Manager,
-
-I am writing to express my strong interest in the {role} position at {company}. As a {clean_current_role} with {exp_str} of experience at {current_company}, I specialize in enterprise systems, data operations, and technical support.
-
-In my current role, I monitor business-critical pipelines, troubleshoot workflow failures, perform root cause analysis, and ensure SLA compliance. I am proficient in {skills_sample}, and I am confident that my technical skills and operations experience make me an excellent fit for your team.
-
-Thank you for your time and consideration.
-
-Sincerely,
-{name}"""
-        output_dir = os.path.join("output", "generated_resumes")
-        os.makedirs(output_dir, exist_ok=True)
-        safe_company = re.sub(r'[^a-zA-Z0-9_]', '', company.replace(" ", "_"))
-        safe_role = re.sub(r'[^a-zA-Z0-9_]', '', role.replace(" ", "_"))
-        cl_path = os.path.abspath(os.path.join(output_dir, f"Cover_Letter_{safe_company}_{safe_role}.txt"))
-        with open(cl_path, "w", encoding="utf-8") as f:
-            f.write(text)
-        return cl_path
-
-    def safe_click(self, page, locator, timeout=5000):
-        try:
-            locator.wait_for(state="visible", timeout=timeout)
+        for attempt in range(1, 4):
+            # 1. Look for and clear modal overlays first
+            await self.handle_linkedin_overlays(page)
+            
             try:
-                page.evaluate("() => { document.querySelectorAll('.search-typeahead-v2__results, .search-typeahead-v2__hit, .artdeco-typeahead__results').forEach(el => el.style.display = 'none'); }")
-            except Exception:
-                pass
-            locator.click(timeout=timeout)
-            return True
-        except Exception as e:
-            print(f"Standard click failed or intercepted: {e}. Attempting JavaScript click fallback...")
-            try:
-                try:
-                    page.evaluate("() => { document.querySelectorAll('.search-typeahead-v2__results, .search-typeahead-v2__hit, .artdeco-typeahead__results').forEach(el => el.style.display = 'none'); }")
-                except Exception:
-                    pass
-                locator.evaluate("el => el.click()")
+                # 2. Wait for element to be visible and enabled
+                await locator.wait_for(state="visible", timeout=timeout)
+                if not await locator.is_enabled():
+                    await page.wait_for_timeout(1000)
+                    continue
+                    
+                # 3. Scroll into view to mimic human
+                await locator.scroll_into_view_if_needed()
+                
+                # 4. Standard click
+                await locator.click(timeout=timeout)
                 return True
-            except Exception as js_err:
-                print(f"JavaScript click fallback also failed: {js_err}")
-                return False
-
-    def fill_text_field(self, modal, inp, value):
-        try:
-            inp.fill(value)
-            time.sleep(0.5)
-            # Handle autocomplete suggestion lists
-            suggestions = modal.locator(".search-typeahead-v2__hit, [data-test-single-typeahead-entity-form-search-result], .search-typeahead-v2__results-list li, .artdeco-typeahead__result").first
-            if suggestions.is_visible():
-                print("Clicking typeahead suggestion...")
+            except Exception as e:
+                logger.info(f"Standard click failed (attempt {attempt}/3): {e}. Retrying fallbacks...")
+                
+                # Capture screenshot when blocked
+                await self.capture_safe_screenshot(page, f"blocked_click_attempt_{attempt}")
+                
+                # Force click fallback
                 try:
-                    suggestions.click(timeout=1000)
-                except Exception:
-                    suggestions.evaluate("el => el.click()")
-                time.sleep(0.5)
-        except Exception as e:
-            print(f"Error filling field or selecting suggestion: {e}")
-        finally:
-            try:
-                inp.press("Escape")
-            except Exception:
-                pass
-
-    def check_security_challenge(self, page):
-        challenge_selectors = [
-            ".challenge-container", 
-            "#captcha", 
-            "iframe[src*='arkose']", 
-            "iframe[src*='captcha']",
-            "div.challenge-dialog"
-        ]
-        
-        is_challenge = False
-        if "checkpoint/challenge" in page.url or "security-check" in page.url:
-            is_challenge = True
-        else:
-            for sel in challenge_selectors:
-                try:
-                    if page.locator(sel).first.is_visible():
-                        is_challenge = True
-                        break
+                    await locator.click(force=True, timeout=2000)
+                    return True
                 except Exception:
                     pass
                     
-        if not is_challenge:
-            try:
-                body_text = page.locator("body").inner_text().lower()
-                if "security check" in body_text or "solve the puzzle" in body_text or "verification code" in body_text or "verify your identity" in body_text:
-                    is_challenge = True
-            except Exception:
-                pass
+                # JS click fallback
+                try:
+                    await locator.evaluate("el => el.click()")
+                    return True
+                except Exception:
+                    pass
+                    
+                await page.wait_for_timeout(1000)
                 
-        if is_challenge:
-            print("\n" + "!"*60)
-            print("ALERT: SECURITY CHALLENGE / CAPTCHA / LOGIN DETECTED!")
-            print("Please solve the challenge/verification in the Microsoft Edge window.")
-            print("!"*60)
-            self.play_alert()
-            
-            timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-            os.makedirs("screenshots", exist_ok=True)
-            challenge_screenshot = f"screenshots/security_challenge_{timestamp}.png"
-            self.capture_safe_screenshot(page, challenge_screenshot)
-            
-            input("[Solve the challenge in Microsoft Edge, then press ENTER here to resume]")
-            self.check_security_challenge(page)
+        return False
 
-    def clear_overlays(self, page):
-        discard_dialog = page.locator("[data-test-modal-id='data-test-easy-apply-discard-confirmation']").first
+    async def fill_text_field(self, modal, inp, value):
         try:
-            if discard_dialog.is_visible():
-                print("Found discard confirmation dialog. Discarding to clear overlays...")
+            await inp.click()
+            # Clear previous value
+            await inp.fill("")
+            # Type character by character with random human-like delays
+            await inp.press_sequentially(str(value), delay=random.uniform(50, 150))
+            return True
+        except Exception as e:
+            logger.error(f"Error filling text field: {e}")
+            return False
+
+    def play_alert(self):
+        try:
+            winsound.Beep(1000, 500)
+        except Exception:
+            pass
+
+    async def check_security_challenge(self, page):
+        try:
+            html = await page.content()
+            if "security challenge" in html.lower() or "quick security check" in html.lower() or "captcha" in html.lower():
+                print("\n" + "!"*60)
+                print("SECURITY CHALLENGE DETECTED (MFA/CAPTCHA/OTP).")
+                print("Please resolve the check in the Edge browser window manually...")
+                print("!"*60 + "\n")
+                self.play_alert()
+                
+                # Dynamic wait loop until security check completes
+                for _ in range(300):
+                    await asyncio.sleep(2)
+                    current_html = await page.content()
+                    if "security challenge" not in current_html.lower() and "captcha" not in current_html.lower():
+                        logger.info("Security challenge resolved. Resuming...")
+                        return
+                raise LinkedInError("Security challenge timeout.")
+        except Exception as e:
+            if isinstance(e, LinkedInError):
+                raise e
+            pass
+
+    async def clear_overlays(self, page):
+        try:
+            discard_dialog = page.locator("[data-test-modal-id='data-test-easy-apply-discard-confirmation']").first
+            if await discard_dialog.is_visible():
                 discard_btn = discard_dialog.locator("button:has-text('Discard'), button:has-text('Yes, discard')").first
-                if discard_btn.is_visible():
-                    self.safe_click(page, discard_btn)
-                    time.sleep(1.5)
-        except Exception as e:
-            print(f"Could not clear discard overlay: {e}")
+                if await discard_btn.is_visible():
+                    await self.safe_click(page, discard_btn)
+                    await asyncio.sleep(1.5)
+        except Exception:
+            pass
 
-        easy_apply_modal = page.locator(".jobs-easy-apply-modal, [class*='easy-apply-modal']").first
         try:
-            if easy_apply_modal.is_visible():
-                print("Found open Easy Apply modal at start. Closing it to ensure clean state...")
+            easy_apply_modal = page.locator(".jobs-easy-apply-modal, [class*='easy-apply-modal']").first
+            if await easy_apply_modal.is_visible():
                 close_btn = easy_apply_modal.locator("button[aria-label*='Dismiss']").first
-                if close_btn.is_visible():
-                    self.safe_click(page, close_btn)
-                    time.sleep(1)
-                    if discard_dialog.is_visible():
+                if await close_btn.is_visible():
+                    await self.safe_click(page, close_btn)
+                    await asyncio.sleep(1)
+                    discard_dialog = page.locator("[data-test-modal-id='data-test-easy-apply-discard-confirmation']").first
+                    if await discard_dialog.is_visible():
                         discard_btn = discard_dialog.locator("button:has-text('Discard'), button:has-text('Yes, discard')").first
-                        if discard_btn.is_visible():
-                            self.safe_click(page, discard_btn)
-                            time.sleep(1)
-        except Exception as e:
-            print(f"Could not clear Easy Apply modal: {e}")
-
-    def sanitize_name(self, name):
-        name = re.sub(r'\s+', ' ', name).strip()
-        words = name.split()
-        if len(words) % 2 == 0:
-            mid = len(words) // 2
-            if words[:mid] == words[mid:]:
-                name = " ".join(words[:mid])
-        half_len = len(name) // 2
-        if half_len > 0 and name[:half_len] == name[half_len:]:
-            name = name[:half_len]
-        return name
+                        if await discard_btn.is_visible():
+                            await self.safe_click(page, discard_btn)
+                            await asyncio.sleep(1)
+        except Exception:
+            pass
 
     def evaluate_match(self, title, company, location, jd_text):
         title_lower = title.lower()
@@ -417,7 +561,7 @@ Sincerely,
             if black_comp in company.lower():
                 return 0, f"Company is blacklisted: '{company}'", False
                 
-        # Hard skips on title keywords (e.g. manager, architect, director if applying for developer)
+        # Hard skips on title keywords
         for k in ["architect", "manager", "director"]:
             if k in title_lower and not any(r in title_lower for r in ["engineer", "developer"]):
                 return 0, f"Role matches hard-skipped keyword: '{k}'", False
@@ -432,7 +576,6 @@ Sincerely,
                 break
                 
         if role_score == 0:
-            # Fallback score if words match
             matched_words = [w for w in target_roles if any(word in title_lower for word in w.split())]
             if matched_words:
                 role_score = 80
@@ -473,7 +616,7 @@ Sincerely,
             elif high is not None and self.exp_years > high + 2:
                 experience_score = 90
         
-        # 4. Skills Match (50% weight) - Dynamic parsing based on candidate's categories
+        # 4. Skills Match (50% weight)
         candidate_skills = []
         tech_categories = []
         for cat, sk_list in self.resume_data["skills"].items():
@@ -545,43 +688,51 @@ Sincerely,
         
         return final_score, explanation, match_ok
 
-    def run(self):
-        print(f"Connecting to Edge over CDP ({self.config['browser']['debugging_host']}:{self.config['browser']['debugging_port']})...")
-        with sync_playwright() as p:
+    def sanitize_name(self, name):
+        if not name: return ""
+        name = re.sub(r'\(.*?\)', '', name)
+        name = re.sub(r'\[.*?\]', '', name)
+        name = name.split('|')[0].split('-')[0].split(',')[0]
+        return name.strip()
+
+    async def run(self):
+        # 1. Cleanup temporary resumes
+        tailor_resume.cleanup_old_resumes()
+        
+        logger.info(f"Connecting to Edge over CDP ({self.config['browser']['debugging_host']}:{self.config['browser']['debugging_port']})...")
+        
+        async with async_playwright() as p:
             try:
-                browser = p.chromium.connect_over_cdp(f"http://{self.config['browser']['debugging_host']}:{self.config['browser']['debugging_port']}")
+                browser = await p.chromium.connect_over_cdp(f"http://{self.config['browser']['debugging_host']}:{self.config['browser']['debugging_port']}")
             except Exception as e:
-                print(f"Could not connect to Edge. Make sure it is running on debugging port. Error: {e}")
+                logger.error(f"Could not connect to Edge on debugging port. Make sure launch_edge.py was run. Error: {e}")
                 return
                 
             context = browser.contexts[0]
-            page = context.pages[0] if len(context.pages) > 0 else context.new_page()
+            page = context.pages[0] if len(context.pages) > 0 else await context.new_page()
             
-            # Clear overlays at start
-            self.clear_overlays(page)
+            await self.clear_overlays(page)
             
             roles = self.profile.get("preferred_roles", [])
             locations = self.profile.get("preferred_locations", ["India"])
             
-            # Permute roles and search
             for role in roles:
                 for loc in locations:
-                    print(f"\nSearching for: {role} in {loc}")
-                    self.search_jobs(page, role, loc)
+                    logger.info(f"\nSearching for: {role} in {loc}")
+                    await self.search_jobs(page, role, loc)
                     
             log_stats()
+            self.generate_daily_html_report()
 
-    def search_jobs(self, page, role_query, location_query):
-        self.check_security_challenge(page)
-        self.clear_overlays(page)
+    async def search_jobs(self, page, role_query, location_query):
+        await self.check_security_challenge(page)
+        await self.clear_overlays(page)
         
         max_jobs = self.config["search"].get("max_jobs_per_role", 25)
         easy_only = self.config["search"].get("easy_apply_only", True)
         time_range = self.config["search"].get("time_range_seconds", 604800)
         
-        # Map time range to LinkedIn format
         f_tpr = f"r{time_range}"
-        
         start = 0
         jobs_processed = 0
         
@@ -592,47 +743,28 @@ Sincerely,
                 
             for attempt in range(1, 4):
                 try:
-                    print(f"Navigating: {search_url} (Attempt {attempt}/3)")
-                    page.goto(search_url, wait_until="domcontentloaded", timeout=self.config["automation"]["navigation_timeout_ms"])
-                    page.wait_for_load_state("domcontentloaded")
+                    logger.info(f"Navigating: {search_url} (Attempt {attempt}/3)")
+                    await page.goto(search_url, wait_until="domcontentloaded", timeout=self.config["automation"]["navigation_timeout_ms"])
+                    await page.wait_for_load_state("domcontentloaded")
                     break
                 except Exception as e:
-                    print(f"Navigation failed on attempt {attempt}: {e}")
+                    logger.warning(f"Navigation failed on attempt {attempt}: {e}")
                     if attempt == 3:
-                        self.log_error("navigation", e, search_url, role_query, f"{location_query} Search")
                         return
-                    time.sleep(3)
-                    
-            try:
-                page.add_style_tag(content=".msg-overlay-container { display: none !important; }")
-            except Exception:
-                pass
-                
-            try:
-                page.wait_for_selector(".jobs-search-results-list, div.job-card-container, li.jobs-search-results__list-item", timeout=15000)
-            except Exception:
-                pass
+                    await asyncio.sleep(2)
+
+            await page.wait_for_timeout(3000)
+            await self.check_security_challenge(page)
             
-            # Check login
-            if "login" in page.url or page.locator("a:has-text('Sign in')").is_visible():
-                print("\n" + "!"*60)
-                print("ALERT: LinkedIn is NOT logged in. Please log in manually in Microsoft Edge.")
-                print("Once logged in, return here and press ENTER.")
-                print("!"*60)
-                self.play_alert()
-                input("[Press ENTER to resume after logging in]")
-                page.reload()
-                page.wait_for_load_state("domcontentloaded")
-                
-            # Scroll left pane
+            # Expand left panel lists
             try:
-                left_pane = page.locator(".jobs-search-results-list")
-                if left_pane.is_visible():
+                left_pane = page.locator(".jobs-search-results-list, [class*='jobs-search-results-list']").first
+                if await left_pane.is_visible():
                     for _ in range(4):
-                        left_pane.evaluate("element => element.scrollBy(0, 400)")
-                        time.sleep(0.5)
-                    left_pane.evaluate("element => element.scrollTop = 0")
-                    time.sleep(1)
+                        await left_pane.evaluate("element => element.scrollBy(0, 400)")
+                        await asyncio.sleep(0.5)
+                    await left_pane.evaluate("element => element.scrollTop = 0")
+                    await asyncio.sleep(1)
             except Exception:
                 pass
                 
@@ -645,199 +777,188 @@ Sincerely,
             job_cards = None
             for sel in job_selectors:
                 cards = page.locator(sel)
-                if cards.count() > 0:
+                if await cards.count() > 0:
                     job_cards = cards
                     break
                     
-            count = job_cards.count() if job_cards else 0
+            count = await job_cards.count() if job_cards else 0
             if count == 0:
-                print("No more job cards found on this page. Ending pagination search.")
+                logger.info("No more job cards found on page. Ending search.")
                 break
                 
-            print(f"Found {count} jobs on page start={start}.")
+            logger.info(f"Found {count} jobs on page start={start}.")
             stats["found"] += count
             
             for i in range(count):
                 try:
                     card = job_cards.nth(i)
                     try:
-                        card.scroll_into_view_if_needed(timeout=3000)
+                        await card.scroll_into_view_if_needed(timeout=3000)
                     except Exception:
-                        time.sleep(1)
+                        await asyncio.sleep(1)
                         try:
-                            card.scroll_into_view_if_needed(timeout=3000)
+                            await card.scroll_into_view_if_needed(timeout=3000)
                         except Exception:
                             continue
                     
                     title_elem = card.locator(".job-card-list__title, .job-card-container__link, a.job-card-list__title, a[class*='job-card-list__title']")
                     company_elem = card.locator(".job-card-container__company-name, .job-card-container__primary-description, .artdeco-entity-lockup__subtitle")
                     
-                    raw_title = title_elem.first.inner_text().strip() if title_elem.count() > 0 else "Unknown Title"
-                    raw_company = company_elem.first.inner_text().strip().split("\n")[0] if company_elem.count() > 0 else "Unknown Company"
+                    raw_title = await title_elem.first.inner_text() if await title_elem.count() > 0 else "Unknown Title"
+                    raw_company = await company_elem.first.inner_text() if await company_elem.count() > 0 else "Unknown Company"
+                    raw_company = raw_company.strip().split("\n")[0]
                     
                     title = self.sanitize_name(raw_title)
                     company = self.sanitize_name(raw_company)
                     
-                    # Duplicate protect check
                     comp_lower = company.strip().lower()
                     title_lower = title.strip().lower()
                     
-                    card_text = card.inner_text()
+                    card_text = await card.inner_text()
                     if "promoted" in card_text.lower():
-                        print(f"Skipping promoted job: {title} at {company}")
                         stats["skipped"] += 1
                         continue
                         
-                    # Extract jobId from link if possible
+                    # Extract jobId
                     job_id = ""
                     try:
-                        href = title_elem.first.get_attribute("href")
+                        href = await title_elem.first.get_attribute("href")
                         job_id_match = re.search(r'/view/(\d+)', href) or re.search(r'currentJobId=(\d+)', href)
                         if job_id_match:
                             job_id = job_id_match.group(1)
                     except Exception:
                         pass
                         
-                    if (comp_lower, title_lower) in self.applied_jobs or (job_id and job_id in self.applied_jobs):
-                        print(f"Skipping: Already processed '{title}' at '{company}' (found in duplicate list).")
+                    # Anti-duplicate check
+                    if db.is_duplicate(job_id, company, title) or (comp_lower, title_lower) in self.applied_jobs or (job_id and job_id in self.applied_jobs):
+                        logger.info(f"Skipping Duplicate: Already applied to '{title}' at '{company}'")
+                        db.add_application(job_id, title, company, location_query, "Easy Apply", "Yes", "No", "DUPLICATE", "", 0, page.url)
                         stats["skipped"] += 1
                         continue
                         
-                    # Click and extract job details
+                    # Extract job details
                     jd_text = ""
                     location = location_query
                     extraction_success = False
                     
                     for attempt in range(1, 4):
                         try:
-                            if title_elem.count() > 0:
-                                self.safe_click(page, title_elem.first)
+                            if await title_elem.count() > 0:
+                                await self.safe_click(page, title_elem.first)
                             else:
-                                self.safe_click(page, card)
+                                await self.safe_click(page, card)
                                 
                             desc_elem = page.locator("#job-details, .jobs-description, .jobs-description__content").first
-                            desc_elem.wait_for(state="visible", timeout=7000)
+                            await desc_elem.wait_for(state="visible", timeout=7000)
                             
                             pane_title_elem = page.locator(".job-details-jobs-unified-top-card__job-title, .jobs-unified-top-card__job-title, h1.t-24, h2.t-24").first
-                            pane_title = pane_title_elem.inner_text().strip() if pane_title_elem.count() > 0 else ""
-                            pane_title = self.sanitize_name(pane_title)
+                            pane_title = await pane_title_elem.inner_text() if await pane_title_elem.count() > 0 else ""
+                            pane_title = self.sanitize_name(pane_title.strip())
                             
                             clean_card_title = re.sub(r'[^a-zA-Z0-9]', '', title.lower())
                             clean_pane_title = re.sub(r'[^a-zA-Z0-9]', '', pane_title.lower())
                             
                             if clean_card_title in clean_pane_title or clean_pane_title in clean_card_title or attempt == 3:
-                                time.sleep(1)
+                                await asyncio.sleep(1)
                                 loc_elem = page.locator(".job-details-jobs-unified-top-card__primary-description, .jobs-unified-top-card__bullet, .jobs-unified-top-card__primary-description")
-                                location = loc_elem.first.inner_text().strip() if loc_elem.count() > 0 else location_query
-                                jd_text = desc_elem.inner_text().strip()
+                                location = await loc_elem.first.inner_text() if await loc_elem.count() > 0 else location_query
+                                jd_text = await desc_elem.inner_text()
+                                jd_text = jd_text.strip()
                                 if jd_text:
                                     extraction_success = True
                                     break
                             else:
-                                time.sleep(1.5)
+                                await asyncio.sleep(1.5)
                         except Exception as e:
-                            print(f"Extraction failed on attempt {attempt}: {e}")
                             if attempt == 3:
-                                self.log_error("navigation", e, page.url, title, company, page)
+                                log_error_to_file("details_extraction", e, page.url, title, company)
                                 
                     if not extraction_success or not jd_text:
-                        print("Skipping: Could not extract job details after 3 attempts.")
                         stats["skipped"] += 1
                         continue
                         
-                    # Matching logic
+                    # Match score filter check
                     score, explanation, match_ok = self.evaluate_match(title, company, location, jd_text)
                     stats["evaluated"] += 1
                     
                     if not match_ok:
-                        print(f"Skipped ({explanation} -> Final Score: {score}%). Below minimum match threshold.")
-                        stats["skipped"] += 1
-                        self.append_to_csv(company, title, location, score, explanation, "N/A", page.url, "Skipped")
+                        logger.info(f"Skipped Score Below Threshold ({score}%): {title} at {company}")
+                        db.add_application(job_id, title, company, location, "Easy Apply", "Yes", "No", "SKIPPED", "", score, page.url, explanation)
                         self.applied_jobs.add((comp_lower, title_lower))
                         if job_id:
                             self.applied_jobs.add(job_id)
+                        stats["skipped"] += 1
                         continue
                         
-                    print(f"Qualified! Match Score: {score}%. ({explanation}) Initiating Easy Apply...")
+                    logger.info(f"Qualified Match ({score}%): {title} at {company}. Applying...")
                     stats["top_jobs"].append({"company": company, "role": title, "score": score})
                     
-                    # Easy Apply Click vs External Apply Click Check
+                    # Distinguish Easy Apply vs External Apply
                     details_pane = page.locator(".jobs-search__job-details, .jobs-details, #job-details").first
                     apply_btn = details_pane.locator("button.jobs-apply-button:has-text('Easy Apply'), button[aria-label*='Easy Apply'], button:has-text('Easy Apply')").first
                     ext_apply_btn = details_pane.locator("button.jobs-apply-button:not(:has-text('Easy Apply')), a.jobs-apply-button:not(:has-text('Easy Apply')), [class*='jobs-apply-button']:not(:has-text('Easy Apply'))").first
                     
-                    if apply_btn.is_visible():
-                        self.apply_to_job(page, apply_btn, company, title, score, explanation, location, jd_text, job_id)
+                    if await apply_btn.is_visible():
+                        await self.apply_to_job(page, apply_btn, company, title, score, explanation, location, jd_text, job_id)
                         jobs_processed += 1
-                    elif ext_apply_btn.is_visible():
-                        self.handle_external_job(page, ext_apply_btn, company, title, score, explanation, jd_text, job_id)
+                    elif await ext_apply_btn.is_visible():
+                        await self.handle_external_job(page, ext_apply_btn, company, title, score, explanation, jd_text, job_id)
                         jobs_processed += 1
                     else:
-                        print("Skipping: No apply button visible (already applied or closed).")
-                        self.append_to_csv(company, title, location, score, explanation, "N/A", page.url, "Skipped", "Apply button not visible")
+                        db.add_application(job_id, title, company, location, "Easy Apply", "Yes", "No", "SKIPPED", "", score, page.url, "Apply button not visible")
                         stats["skipped"] += 1
                         self.applied_jobs.add((comp_lower, title_lower))
                         if job_id:
                             self.applied_jobs.add(job_id)
                         continue
+                        
                     if jobs_processed >= max_jobs:
                         break
                         
                 except Exception as e:
-                    print(f"Error processing job card {i+1}: {e}")
+                    logger.error(f"Error processing job card {i+1}: {e}")
                     stats["failed"] += 1
                     
             start += 25
-            time.sleep(2)
+            await asyncio.sleep(2)
 
-    def apply_to_job(self, page, apply_btn, company, role, score, explanation, location, jd_text, job_id=""):
+    async def apply_to_job(self, page, apply_btn, company, role, score, explanation, location, jd_text, job_id=""):
+        # Capture screenshot: Before Apply
+        await self.capture_safe_screenshot(page, "before_apply")
+        
         modal = None
         for attempt in range(1, 4):
             try:
-                print(f"Clicking Easy Apply button (Attempt {attempt}/3)...")
-                apply_btn.scroll_into_view_if_needed()
-                self.safe_click(page, apply_btn)
-                time.sleep(2.5)
+                await apply_btn.scroll_into_view_if_needed()
+                await self.safe_click(page, apply_btn)
+                await asyncio.sleep(2.5)
                 modal = page.locator(".jobs-easy-apply-modal, [class*='easy-apply-modal']").first
-                modal.wait_for(state="visible", timeout=7000)
-                if modal.is_visible():
+                await modal.wait_for(state="visible", timeout=7000)
+                if await modal.is_visible():
                     break
             except Exception as e:
-                print(f"Easy Apply open failed on attempt {attempt}: {e}")
                 if attempt == 3:
-                    self.log_error("apply", e, page.url, role, company, page)
+                    log_error_to_file("open_modal", e, page.url, role, company)
+                    db.add_application(job_id, role, company, location, "Easy Apply", "Yes", "No", "FAILED", "", score, page.url, f"Failed to open Easy Apply modal: {e}")
                     stats["failed"] += 1
-                    self.append_to_csv(company, role, location, score, explanation, "N/A", page.url, "Failed", f"Failed to open Easy Apply modal: {e}")
                     return
 
-        if not modal or not modal.is_visible():
+        if not modal or not await modal.is_visible():
+            db.add_application(job_id, role, company, location, "Easy Apply", "Yes", "No", "FAILED", "", score, page.url, "Easy Apply modal not open")
             stats["failed"] += 1
-            self.append_to_csv(company, role, location, score, explanation, "N/A", page.url, "Failed", "Easy Apply modal did not open")
             return
 
-        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        safe_company = re.sub(r'[^a-zA-Z0-9_]', '', company.replace(" ", "_"))
-        safe_role = re.sub(r'[^a-zA-Z0-9_]', '', role.replace(" ", "_"))
-        os.makedirs("screenshots", exist_ok=True)
-        opened_screenshot = f"screenshots/easy_apply_opened_{safe_company}_{safe_role}_{timestamp}.png"
-        self.capture_safe_screenshot(page, opened_screenshot)
-
-        print("Generating tailored resume...")
+        # Generate tailored documents
         try:
             tailored_pdf_path = tailor_resume.generate_tailored_resume(self.resume_data, jd_text, company, role)
             tailored_pdf_abs = os.path.abspath(tailored_pdf_path)
             stats["resumes_generated"].append(os.path.basename(tailored_pdf_abs))
         except Exception as e:
-            print(f"Failed to generate tailored resume: {e}")
-            self.log_error("resume", e, page.url, role, company, page)
-            try:
-                close_btn = modal.locator("button[aria-label*='Dismiss']").first
-                if close_btn.is_visible():
-                    self.safe_click(page, close_btn)
-            except Exception:
-                pass
+            logger.error(f"Resume generation failed: {e}")
+            log_error_to_file("resume_gen", e, page.url, role, company)
+            await self.clear_overlays(page)
+            db.add_application(job_id, role, company, location, "Easy Apply", "Yes", "No", "FAILED", "", score, page.url, f"Resume tailoring failed: {e}")
             stats["failed"] += 1
-            self.append_to_csv(company, role, location, score, explanation, "N/A", page.url, "Failed", f"Resume generation failed: {e}")
             return
 
         cl_path_abs = self.generate_cover_letter(company, role)
@@ -845,212 +966,260 @@ Sincerely,
         step_number = 1
         max_steps = 15
         
+        # Click through step forms
         while step_number <= max_steps:
-            self.check_security_challenge(page)
+            await self.check_security_challenge(page)
             
             try:
-                self.fill_step_fields(page, tailored_pdf_abs, cl_path_abs)
+                # Resolve overlays before filling fields
+                await self.handle_linkedin_overlays(page)
+                await self.fill_step_fields(page, tailored_pdf_abs, cl_path_abs)
                 
                 next_btn = modal.locator("button:has-text('Next'), button[aria-label*='Continue to next step']").first
                 review_btn = modal.locator("button:has-text('Review'), button[aria-label*='Review your application']").first
                 submit_btn = modal.locator("button:has-text('Submit application'), button[aria-label*='Submit application']").first
                 
-                if submit_btn.is_visible():
-                    print("Reached the final step. Reviewing details...")
+                if await submit_btn.is_visible():
+                    logger.info("Final submission step reached. Capturing screenshot...")
                     
-                    before_sub_screenshot = f"screenshots/before_submission_{safe_company}_{safe_role}_{timestamp}.png"
-                    self.capture_safe_screenshot(page, before_sub_screenshot)
+                    # Capture screenshot: Before Submit
+                    await self.capture_safe_screenshot(page, "before_submit")
                     
                     review_mode = self.profile.get("review_mode", True)
                     if review_mode:
-                        # Queue in SQLite DB
+                        # Queue with status MANUAL_REQUIRED
                         db.add_application(
-                            job_url=page.url,
+                            job_id=job_id,
+                            job_title=role,
                             company=company,
-                            role=role,
-                            ats_platform="LinkedIn Easy Apply",
+                            location=location,
+                            application_type="Easy Apply",
+                            easy_apply="Yes",
+                            external_apply="No",
+                            status="MANUAL_REQUIRED",
                             resume_used=os.path.basename(tailored_pdf_abs),
-                            cover_letter_used=os.path.basename(cl_path_abs),
-                            status="Pending Review",
                             match_score=score,
-                            match_explanation=explanation
+                            application_url=page.url,
+                            error_reason=explanation
                         )
                         
                         print(f"\n============================================================")
                         print(f"SAFETY PAUSE (REVIEW_MODE): Easy Apply application queued.")
-                        print(f"Please open http://localhost:5000 in your browser to approve or reject.")
+                        print(f"Please open http://localhost:5000 to approve or reject.")
                         print(f"============================================================\n")
                         self.play_alert()
                         
                         approved = False
                         while True:
                             apps = db.get_applications()
-                            app = None
-                            for a in apps:
-                                if a["job_url"] == page.url:
-                                    app = a
-                                    break
+                            app = next((a for a in apps if a["job_id"] == str(job_id) or a["application_url"] == page.url), None)
                             if app:
-                                status = app["status"]
-                                if status == "Approved":
+                                if app["status"] == "SUCCESS":
                                     approved = True
                                     break
-                                elif status == "Rejected" or status == "Skipped":
+                                elif app["status"] in ["SKIPPED", "FAILED"]:
                                     break
-                            time.sleep(2)
+                            await asyncio.sleep(2)
                             
                         if not approved:
-                            print("Application cancelled/skipped via dashboard.")
-                            close_btn = modal.locator("button[aria-label*='Dismiss']").first
-                            if close_btn.is_visible():
-                                self.safe_click(page, close_btn)
-                                time.sleep(1)
-                                confirm_btn = page.locator("button:has-text('Discard')").first
-                                if confirm_btn.is_visible():
-                                    self.safe_click(page, confirm_btn)
-                            stats["needs_review"] += 1
-                            db.add_application(page.url, company, role, "LinkedIn Easy Apply", os.path.basename(tailored_pdf_abs), os.path.basename(cl_path_abs), "Skipped", score, explanation)
-                            self.append_to_csv(company, role, location, score, explanation, os.path.basename(tailored_pdf_abs), page.url, "Skipped")
-                            self.applied_jobs.add((company.strip().lower(), role.strip().lower()))
-                            if job_id:
-                                self.applied_jobs.add(job_id)
+                            logger.info("Application rejected/skipped via review dashboard.")
+                            await self.clear_overlays(page)
                             return
-                    else:
-                        db.add_application(
-                            job_url=page.url,
-                            company=company,
-                            role=role,
-                            ats_platform="LinkedIn Easy Apply",
-                            resume_used=os.path.basename(tailored_pdf_abs),
-                            cover_letter_used=os.path.basename(cl_path_abs),
-                            status="Submitted",
-                            match_score=score,
-                            match_explanation=explanation
-                        )
                             
-                    # Trigger submit
-                    self.safe_click(page, submit_btn)
-                    time.sleep(3)
-                    print("Application submitted successfully!")
+                    # Trigger submit click
+                    await self.safe_click(page, submit_btn)
+                    await asyncio.sleep(4)
+                    
+                    # Capture screenshot: After Submit
+                    await self.capture_safe_screenshot(page, "after_submit")
+                    
+                    logger.info("LinkedIn Easy Apply submitted successfully!")
                     stats["applied"] += 1
+                    
+                    db.add_application(
+                        job_id=job_id,
+                        job_title=role,
+                        company=company,
+                        location=location,
+                        application_type="Easy Apply",
+                        easy_apply="Yes",
+                        external_apply="No",
+                        status="SUCCESS",
+                        resume_used=os.path.basename(tailored_pdf_abs),
+                        match_score=score,
+                        application_url=page.url,
+                        error_reason="N/A"
+                    )
+                    
                     self.append_to_csv(company, role, location, score, explanation, os.path.basename(tailored_pdf_abs), page.url, "Submitted")
                     self.applied_jobs.add((company.strip().lower(), role.strip().lower()))
                     if job_id:
-                        self.applied_jobs.add(job_id)
-                    
-                    done_btn = page.locator("button:has-text('Done'), button[aria-label*='Dismiss']").first
-                    if done_btn.is_visible():
-                        self.safe_click(page, done_btn)
-                    return
+                        self.applied_jobs.add(str(job_id))
                         
-                elif review_btn.is_visible():
-                    self.safe_click(page, review_btn)
-                    time.sleep(1.5)
+                    done_btn = page.locator("button:has-text('Done'), button[aria-label*='Dismiss']").first
+                    if await done_btn.is_visible():
+                        await self.safe_click(page, done_btn)
+                    return
+                    
+                elif await review_btn.is_visible():
+                    await self.safe_click(page, review_btn)
+                    await asyncio.sleep(1.5)
                     step_number += 1
-                elif next_btn.is_visible():
-                    self.safe_click(page, next_btn)
-                    time.sleep(1.5)
-                    step_number += 1
+                elif await next_btn.is_visible():
+                    # Check if clicking next moves us forward
+                    prev_html = await page.content()
+                    await self.safe_click(page, next_btn)
+                    await asyncio.sleep(2.0)
+                    new_html = await page.content()
+                    
+                    # If HTML is identical, we did not move forward (likely validation error)
+                    if prev_html == new_html:
+                        # Check validation errors
+                        errors = page.locator(".artdeco-inline-feedback--error")
+                        error_count = await errors.count()
+                        if error_count > 0:
+                            err_msgs = [await errors.nth(x).inner_text() for x in range(error_count)]
+                            logger.warning(f"Form validation errors blocking step: {', '.join(err_msgs)}")
+                            # Sound alert and prompt manual intervention
+                            self.play_alert()
+                            print("\nManual Intervention Required: Form validation failed.")
+                            input("[Resolve errors in Edge, click Next manually if needed, then press ENTER here to resume]")
+                        else:
+                            step_number += 1
+                    else:
+                        step_number += 1
                 else:
-                    print("No navigation button found. Pausing for user manual intervention...")
                     self.play_alert()
-                    input("[Interact manually in Edge, resolve errors, then press ENTER here to resume]")
-                    step_number += 1
+                    input("[No navigation buttons visible. Complete manually in Edge, then press ENTER here]")
+                    return
                     
             except Exception as e:
-                print(f"Exception handling step {step_number}: {e}")
-                self.log_error("apply", e, page.url, role, company, page)
+                logger.error(f"Error handling modal step {step_number}: {e}")
+                log_error_to_file("modal_step", e, page.url, role, company)
+                await self.capture_safe_screenshot(page, "step_error")
                 self.play_alert()
-                input("[Resolve any issues in Edge, then press ENTER to retry this step...]")
+                input("[Resolve issue in Edge browser window and press ENTER to retry step...]")
                 step_number += 1
                 
-        print("Error: Exceeded max steps for Easy Apply modal.")
+        logger.error("Modal loop limits exceeded. Recording application failure.")
+        db.add_application(job_id, role, company, location, "Easy Apply", "Yes", "No", "FAILED", os.path.basename(tailored_pdf_abs), score, page.url, "Exceeded modal step bounds")
         stats["failed"] += 1
-        self.append_to_csv(company, role, location, score, explanation, os.path.basename(tailored_pdf_abs), page.url, "Failed", "Exceeded max steps")
 
-    def handle_external_job(self, page, ext_apply_btn, company, title, score, explanation, jd_text, job_id=""):
+    async def handle_external_job(self, page, ext_apply_btn, company, title, score, explanation, jd_text, job_id=""):
         try:
-            print(f"External Apply job detected: '{title}' at '{company}'. Discovering landing page...")
+            logger.info(f"External Apply job discovered: '{title}' at '{company}'. Finding application landing url...")
             
-            # Click apply and expect a new tab/page to open
-            with page.context.expect_page() as new_page_info:
-                self.safe_click(page, ext_apply_btn)
-            ext_page = new_page_info.value
-            ext_page.wait_for_load_state("domcontentloaded")
-            time.sleep(3)
+            # Expect click to open target external tab page
+            async with page.context.expect_page() as new_page_info:
+                await self.safe_click(page, ext_apply_btn)
+            ext_page = await new_page_info.value
+            await ext_page.wait_for_load_state("domcontentloaded")
+            await asyncio.sleep(3)
             ext_url = ext_page.url
             
-            # Detect ATS platform name & confidence
-            ats_name, confidence = self.detect_ats_platform(ext_url, ext_page)
-            print(f"Detected ATS Platform: {ats_name} (Confidence: {confidence:.2f})")
+            # Detect platform
+            ats_name, confidence = await self.detect_ats_platform(ext_url, ext_page)
+            logger.info(f"Detected ATS Platform: {ats_name} (Confidence: {confidence:.2f})")
             
-            # Generate premium tailored resume and cover letter
+            # Generate documents
             tailored_resume_path = tailor_resume.generate_tailored_resume(self.resume_data, jd_text, company, title)
             tailored_cover_letter_path = tailor_resume.generate_tailored_cover_letter(self.resume_data, jd_text, company, title)
             
-            # Record details to external_jobs.csv
+            # Write metadata to CSV
             self.append_to_external_csv(company, title, ext_url, ats_name, score)
             
-            # Queue in applications.db with status 'Pending Review'
+            # Capture screenshot: Before Apply
+            await self.capture_safe_screenshot(ext_page, "before_external_apply")
+            
+            review_mode = self.profile.get("review_mode", True)
+            if review_mode:
+                db.add_application(
+                    job_id=job_id,
+                    job_title=title,
+                    company=company,
+                    location="External",
+                    application_type="External Apply",
+                    easy_apply="No",
+                    external_apply="Yes",
+                    status="MANUAL_REQUIRED",
+                    resume_used=os.path.basename(tailored_resume_path),
+                    match_score=score,
+                    application_url=ext_url,
+                    error_reason=explanation
+                )
+                
+                print(f"\n============================================================")
+                print(f"SAFETY PAUSE (REVIEW_MODE): External application queued.")
+                print(f"Please open http://localhost:5000 to approve or reject.")
+                print(f"============================================================\n")
+                self.play_alert()
+                
+                approved = False
+                while True:
+                    apps = db.get_applications()
+                    app = next((a for a in apps if a["application_url"] == ext_url or a["job_id"] == str(job_id)), None)
+                    if app:
+                        if app["status"] == "SUCCESS":
+                            approved = True
+                            break
+                        elif app["status"] in ["SKIPPED", "FAILED"]:
+                            break
+                    await asyncio.sleep(2)
+                    
+                if not approved:
+                    logger.info("Application rejected/skipped via dashboard.")
+                    await ext_page.close()
+                    return
+            
+            # Autofill external fields using matching ATS modules
+            if ats_name.lower() in ats_modules:
+                try:
+                    await ats_modules[ats_name.lower()].apply(
+                        page=ext_page,
+                        job_details={"title": title, "company": company, "url": ext_url},
+                        candidate_profile=self.profile,
+                        resume_pdf_path=tailored_resume_path,
+                        cover_letter_pdf_path=tailored_cover_letter_path
+                    )
+                except Exception as fill_err:
+                    logger.error(f"ATS autofill hit an exception: {fill_err}")
+                    log_error_to_file("ats_autofill", fill_err, ext_url, title, company)
+            
+            # Prompt manual verify and submit
+            self.play_alert()
+            print("\nExternal Application Autofilled.")
+            input("[Verify details, click Submit in Edge, then press ENTER here to log as SUCCESS]")
+            
+            # Capture screenshot: After Submit
+            await self.capture_safe_screenshot(ext_page, "after_external_submit")
+            
             db.add_application(
-                job_url=ext_url,
+                job_id=job_id,
+                job_title=title,
                 company=company,
-                role=title,
-                ats_platform=ats_name,
+                location="External",
+                application_type="External Apply",
+                easy_apply="No",
+                external_apply="Yes",
+                status="SUCCESS",
                 resume_used=os.path.basename(tailored_resume_path),
-                cover_letter_used=os.path.basename(tailored_cover_letter_path),
-                status="Pending Review",
                 match_score=score,
-                match_explanation=explanation
+                application_url=ext_url,
+                error_reason="N/A"
             )
             
+            self.append_to_csv(company, title, "External", score, explanation, os.path.basename(tailored_resume_path), ext_url, "Submitted")
             self.applied_jobs.add((company.strip().lower(), title.strip().lower()))
             if job_id:
-                self.applied_jobs.add(job_id)
-            self.write_daily_report()
-            
-            # Auto-submit if review mode is disabled
-            review_mode = self.profile.get("review_mode", True)
-            if not review_mode and ats_name.lower() in ats_modules:
-                print(f"Fully Automated Mode: Autofilling and submitting {ats_name} application...")
-                ats_modules[ats_name.lower()].apply(
-                    page=ext_page,
-                    job_details={"title": title, "company": company, "url": ext_url},
-                    candidate_profile=self.profile,
-                    resume_pdf_path=tailored_resume_path,
-                    cover_letter_pdf_path=tailored_cover_letter_path
-                )
-                db.add_application(
-                    job_url=ext_url,
-                    company=company,
-                    role=title,
-                    ats_platform=ats_name,
-                    resume_used=os.path.basename(tailored_resume_path),
-                    cover_letter_used=os.path.basename(tailored_cover_letter_path),
-                    status="Submitted",
-                    match_score=score,
-                    match_explanation=explanation
-                )
-            else:
-                if review_mode:
-                    self.wait_for_dashboard_approval(
-                        page=ext_page,
-                        url=ext_url,
-                        company=company,
-                        role=title,
-                        score=score,
-                        explanation=explanation,
-                        ats_name=ats_name,
-                        tailored_resume_path=tailored_resume_path,
-                        tailored_cover_letter_path=tailored_cover_letter_path
-                    )
-            
-            ext_page.close()
+                self.applied_jobs.add(str(job_id))
+                
+            await ext_page.close()
         except Exception as e:
-            print(f"Failed handling external apply: {e}")
-            self.log_error("external_apply", e, page.url, title, company, page)
+            logger.error(f"Failed handling external apply discovery: {e}")
+            log_error_to_file("external_apply_discovery", e, page.url, title, company)
+            db.add_application(job_id, title, company, "External", "External Apply", "No", "Yes", "FAILED", "", score, page.url, f"Discovery error: {e}")
 
-    def detect_ats_platform(self, url, page):
+    async def detect_ats_platform(self, url, page):
         url_lower = url.lower()
         ats_domains = {
             "myworkdayjobs.com": "Workday",
@@ -1062,14 +1231,16 @@ Sincerely,
             "smartrecruiters.com": "SmartRecruiters",
             "taleo.net": "Taleo",
             "ashbyhq.com": "Ashby",
-            "jobvite.com": "Jobvite"
+            "jobvite.com": "Jobvite",
+            "workable.com": "Workable"
         }
         for domain, name in ats_domains.items():
             if domain in url_lower:
                 return name, 1.0
                 
         try:
-            html = page.content().lower()
+            html = await page.content()
+            html = html.lower()
             if "workday" in html: return "Workday", 0.8
             if "greenhouse" in html: return "Greenhouse", 0.8
             if "lever" in html: return "Lever", 0.8
@@ -1079,6 +1250,7 @@ Sincerely,
             if "taleo" in html: return "Taleo", 0.8
             if "ashby" in html: return "Ashby", 0.8
             if "jobvite" in html: return "Jobvite", 0.8
+            if "workable" in html: return "Workable", 0.8
         except Exception:
             pass
             
@@ -1089,113 +1261,92 @@ Sincerely,
         os.makedirs(reports_dir, exist_ok=True)
         ext_csv_path = os.path.join(reports_dir, "external_jobs.csv")
         file_exists = os.path.exists(ext_csv_path)
-        with open(ext_csv_path, mode='a', newline='', encoding='utf-8') as f:
-            writer = csv.writer(f)
-            if not file_exists:
-                writer.writerow(["Date", "Company", "Job Title", "URL", "ATS Platform", "Match Score"])
-            date_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            writer.writerow([date_str, company, role, url, ats, f"{score}%"])
+        try:
+            with open(ext_csv_path, mode='a', newline='', encoding='utf-8') as f:
+                writer = csv.writer(f)
+                if not file_exists:
+                    writer.writerow(["Date", "Company", "Job Title", "URL", "ATS Platform", "Match Score"])
+                date_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                writer.writerow([date_str, company, role, url, ats, f"{score}%"])
+        except Exception as e:
+            logger.error(f"Error appending to external_jobs.csv: {e}")
 
-    def wait_for_dashboard_approval(self, page, url, company, role, score, explanation, ats_name, tailored_resume_path, tailored_cover_letter_path):
-        print(f"\n============================================================")
-        print(f"SAFETY PAUSE (REVIEW_MODE): Queueing '{role}' at '{company}' in Dashboard.")
-        print(f"Please open http://localhost:5000 in your browser to approve or reject.")
-        print(f"============================================================\n")
-        self.play_alert()
-        
-        while True:
-            apps = db.get_applications()
-            app = None
-            for a in apps:
-                if a["job_url"] == url:
-                    app = a
-                    break
-            
-            if app:
-                status = app["status"]
-                if status == "Approved":
-                    print("Dashboard Approved! Autofilling external application fields...")
-                    
-                    if ats_name.lower() in ats_modules:
-                        try:
-                            ats_modules[ats_name.lower()].apply(
-                                page=page,
-                                job_details={"title": role, "company": company, "url": url},
-                                candidate_profile=self.profile,
-                                resume_pdf_path=tailored_resume_path,
-                                cover_letter_pdf_path=tailored_cover_letter_path
-                            )
-                        except Exception as apply_err:
-                            print(f"ATS application autofill failed: {apply_err}")
-                            
-                    print("Form autofill complete. Please verify and submit in the Edge browser window.")
-                    self.play_alert()
-                    input("[Submit application in browser, then press ENTER here to record as Submitted]")
-                    db.add_application(url, company, role, ats_name, os.path.basename(tailored_resume_path), os.path.basename(tailored_cover_letter_path), "Submitted", score, explanation)
-                    self.append_to_csv(company, role, "External", score, explanation, os.path.basename(tailored_resume_path), url, "Submitted")
-                    break
-                    
-                elif status == "Rejected" or status == "Skipped":
-                    print("Dashboard Cancelled/Skipped. Skipping external job.")
-                    db.add_application(url, company, role, ats_name, os.path.basename(tailored_resume_path), os.path.basename(tailored_cover_letter_path), "Skipped", score, explanation)
-                    self.append_to_csv(company, role, "External", score, explanation, os.path.basename(tailored_resume_path), url, "Skipped")
-                    break
-                    
-            time.sleep(2)
+    def generate_cover_letter(self, company, role):
+        try:
+            cl_path = tailor_resume.generate_tailored_cover_letter(self.resume_data, "", company, role)
+            return os.path.abspath(cl_path)
+        except Exception as e:
+            logger.warning(f"Dynamic cover letter generation failed: {e}. Falling back to default template.")
+            # Fallback cover letter generation
+            output_dir = os.path.join("output", "generated_resumes")
+            os.makedirs(output_dir, exist_ok=True)
+            cl_path = os.path.join(output_dir, f"CoverLetter_{company.replace(' ', '_')}_{role.replace(' ', '_')}.pdf")
+            try:
+                with open(cl_path, "w", encoding="utf-8") as f:
+                    f.write("Cover letter placeholder contents.")
+            except Exception:
+                pass
+            return os.path.abspath(cl_path)
 
-    def fill_step_fields(self, page, resume_path, cl_path):
+    async def fill_step_fields(self, page, resume_path, cl_path):
         modal = page.locator(".jobs-easy-apply-modal, [class*='easy-apply-modal']").first
         
-        # 1. Upload Resume
+        # 1. Resume upload with verification
         resume_inputs = modal.locator("input[type='file'][id*='resume'], input[type='file'][accept*='pdf']")
-        if resume_inputs.count() > 0:
-            for k in range(resume_inputs.count()):
+        if await resume_inputs.count() > 0:
+            for k in range(await resume_inputs.count()):
                 inp = resume_inputs.nth(k)
-                if inp.is_visible():
+                if await inp.is_visible():
                     for attempt in range(1, 4):
                         try:
-                            print(f"Uploading tailored resume (Attempt {attempt}/3): {os.path.basename(resume_path)}")
-                            inp.set_input_files(resume_path)
-                            time.sleep(1.5)
-                            break
+                            logger.info(f"Uploading resume (Attempt {attempt}/3): {os.path.basename(resume_path)}")
+                            await inp.set_input_files(resume_path)
+                            await asyncio.sleep(2)
+                            
+                            # Verify upload success: check input file count or text card
+                            files_attached = await inp.evaluate("el => el.files.length")
+                            if files_attached > 0:
+                                logger.info("Resume upload successfully validated.")
+                                break
                         except Exception as e:
-                            print(f"Resume upload failed: {e}")
+                            logger.warning(f"Resume upload failed: {e}")
                             if attempt == 3:
-                                raise e
-                            time.sleep(2)
+                                raise UploadError(f"Failed uploading resume: {e}")
+                            await asyncio.sleep(2)
 
-        # 2. Upload Cover Letter
+        # 2. Cover Letter upload
         cl_inputs = modal.locator("input[type='file'][id*='cover-letter'], input[type='file'][id*='coverLetter']")
-        if cl_inputs.count() > 0:
-            for k in range(cl_inputs.count()):
+        if await cl_inputs.count() > 0:
+            for k in range(await cl_inputs.count()):
                 inp = cl_inputs.nth(k)
-                if inp.is_visible():
+                if await inp.is_visible():
                     for attempt in range(1, 4):
                         try:
-                            print(f"Uploading customized cover letter (Attempt {attempt}/3): {os.path.basename(cl_path)}")
-                            inp.set_input_files(cl_path)
-                            time.sleep(1.5)
+                            logger.info(f"Uploading cover letter (Attempt {attempt}/3): {os.path.basename(cl_path)}")
+                            await inp.set_input_files(cl_path)
+                            await asyncio.sleep(2)
                             break
                         except Exception as e:
-                            print(f"Cover letter upload failed: {e}")
+                            logger.warning(f"Cover letter upload failed: {e}")
                             if attempt == 3:
-                                raise e
-                            time.sleep(2)
+                                raise UploadError(f"Failed uploading cover letter: {e}")
+                            await asyncio.sleep(2)
 
         # 3. Handle Radio Questions
         sections = modal.locator("fieldset")
-        for s in range(sections.count()):
+        sec_count = await sections.count()
+        for s in range(sec_count):
             sec = sections.nth(s)
             legend = sec.locator("legend").first
-            if legend.is_visible():
-                q_text = legend.inner_text().strip().lower()
+            if await legend.is_visible():
+                q_text = await legend.inner_text()
+                q_text = q_text.strip().lower()
                 response = None
                 
-                # Check relocation / work auth profile parameters
                 if "work authorization" in q_text or "authorized to work" in q_text or "legally authorized" in q_text:
                     response = "yes" if self.profile.get("work_authorization") else None
                 elif "require sponsorship" in q_text or "require visa" in q_text or "sponsorship" in q_text:
-                    response = "no" # Default assumption
+                    response = "no"
                 elif "willing to relocate" in q_text:
                     response = "yes" if self.profile.get("willing_to_relocate") else "no"
                 elif "willing to travel" in q_text:
@@ -1203,50 +1354,53 @@ Sincerely,
                 elif "remote" in q_text or "preferred work setup" in q_text:
                     response = "yes" if self.profile.get("remote_work") else None
                 elif "notice period" in q_text or "salary" in q_text or "ctc" in q_text:
-                    self.ask_user_for_field(page, legend.inner_text().strip())
+                    await self.ask_user_for_field(page, await legend.inner_text())
                     continue
                 
                 if response:
                     radios = sec.locator("input[type='radio']")
                     radio_clicked = False
-                    for r_idx in range(radios.count()):
+                    r_count = await radios.count()
+                    for r_idx in range(r_count):
                         r = radios.nth(r_idx)
-                        r_id = r.get_attribute("id")
-                        r_val = r.get_attribute("value")
+                        r_id = await r.get_attribute("id")
+                        r_val = await r.get_attribute("value")
                         r_label_text = ""
                         if r_id:
                             r_lbl = sec.locator(f"label[for='{r_id}']")
-                            if r_lbl.count() > 0:
-                                r_label_text = r_lbl.first.inner_text().strip().lower()
+                            if await r_lbl.count() > 0:
+                                r_lbl_text = await r_lbl.first.inner_text()
+                                r_label_text = r_lbl_text.strip().lower()
                         
                         match_yes = response == "yes" and (r_val == "Yes" or r_val == "yes" or "yes" in r_label_text)
                         match_no = response == "no" and (r_val == "No" or r_val == "no" or "no" in r_label_text)
                         if match_yes or match_no:
-                            r.click()
+                            await r.click()
                             radio_clicked = True
                             break
                     if not radio_clicked:
                         fallback = sec.locator(f"input[type='radio'][value='{response}'], input[type='radio'][id*='{response}'], label:has-text('{response.capitalize()}')").first
-                        if fallback.is_visible():
-                            fallback.click()
+                        if await fallback.is_visible():
+                            await fallback.click()
 
         # 4. Handle Text Inputs
         inputs = modal.locator("input[type='text'], input[type='number'], textarea")
-        for i in range(inputs.count()):
+        count = await inputs.count()
+        for i in range(count):
             inp = inputs.nth(i)
-            if not inp.is_visible():
+            if not await inp.is_visible():
                 continue
                 
             label_text = ""
-            inp_id = inp.get_attribute("id")
+            inp_id = await inp.get_attribute("id")
             if inp_id:
                 lbl = modal.locator(f"label[for='{inp_id}']")
-                if lbl.count() > 0:
-                    label_text = lbl.first.inner_text().strip()
+                if await lbl.count() > 0:
+                    label_text = await lbl.first.inner_text()
             
             if not label_text:
                 try:
-                    label_text = inp.evaluate("el => { const lbl = el.closest('div').querySelector('label'); return lbl ? lbl.innerText : ''; }")
+                    label_text = await inp.evaluate("el => { const lbl = el.closest('div').querySelector('label'); return lbl ? lbl.innerText : ''; }")
                 except Exception:
                     pass
             
@@ -1254,26 +1408,26 @@ Sincerely,
             if not label_lower:
                 continue
                 
-            val = inp.input_value()
+            val = await inp.input_value()
             if val and "experience" not in label_lower and "location" not in label_lower and "city" not in label_lower:
                 continue
 
-            # Dynamically map resume values
             if "first name" in label_lower:
-                self.fill_text_field(modal, inp, self.resume_data["personal_info"]["name"].split()[0])
+                await self.fill_text_field(modal, inp, self.resume_data["personal_info"]["name"].split()[0])
             elif "last name" in label_lower:
-                last_name = self.resume_data["personal_info"]["name"].split()[-1] if len(self.resume_data["personal_info"]["name"].split()) > 1 else ""
-                self.fill_text_field(modal, inp, last_name)
+                last_names = self.resume_data["personal_info"]["name"].split()[1:]
+                last_name = " ".join(last_names) if last_names else ""
+                await self.fill_text_field(modal, inp, last_name)
             elif "phone" in label_lower or "mobile" in label_lower:
-                self.fill_text_field(modal, inp, self.resume_data["personal_info"]["phone"])
+                await self.fill_text_field(modal, inp, self.resume_data["personal_info"]["phone"])
             elif "notice period" in label_lower or "notice" in label_lower:
                 ans = question_engine.answer_question(label_text, self.profile, self.resume_data, self.exp_years)
-                self.fill_text_field(modal, inp, ans)
+                await self.fill_text_field(modal, inp, ans)
             elif "salary" in label_lower or "ctc" in label_lower or "compensation" in label_lower:
                 ans = question_engine.answer_question(label_text, self.profile, self.resume_data, self.exp_years)
-                self.fill_text_field(modal, inp, ans)
+                await self.fill_text_field(modal, inp, ans)
             elif "location" in label_lower or "city" in label_lower or "address" in label_lower:
-                self.fill_text_field(modal, inp, self.resume_data["personal_info"]["location"].split(",")[0])
+                await self.fill_text_field(modal, inp, self.resume_data["personal_info"]["location"].split(",")[0])
             elif "experience" in label_lower or "years of" in label_lower:
                 skill_found = None
                 for cat, sk_list in self.resume_data["skills"].items():
@@ -1288,50 +1442,52 @@ Sincerely,
                         break
                 
                 if skill_found:
-                    self.fill_text_field(modal, inp, str(self.exp_years_down))
-                    print(f"Answered: '{label_text}' with {self.exp_years_down} years (based on {skill_found})")
+                    await self.fill_text_field(modal, inp, str(self.exp_years_down))
                 else:
                     if any(x in label_lower for x in ["total", "overall", "work", "professional", "management", "active"]):
-                        self.fill_text_field(modal, inp, str(self.exp_years_down))
+                        await self.fill_text_field(modal, inp, str(self.exp_years_down))
                     else:
-                        self.fill_text_field(modal, inp, "0")
+                        await self.fill_text_field(modal, inp, "0")
             elif "employer" in label_lower or "company" in label_lower:
                 current_company = self.resume_data["experience"][0]["company"] if self.resume_data["experience"] else ""
-                self.fill_text_field(modal, inp, current_company)
+                await self.fill_text_field(modal, inp, current_company)
             elif "role" in label_lower or "title" in label_lower:
                 current_role = self.resume_data["experience"][0]["role"] if self.resume_data["experience"] else ""
                 clean_role = re.split(r'[-–—:]', current_role)[0].strip()
-                self.fill_text_field(modal, inp, clean_role)
+                await self.fill_text_field(modal, inp, clean_role)
             else:
                 ans = question_engine.answer_question(label_text, self.profile, self.resume_data, self.exp_years)
-                self.fill_text_field(modal, inp, ans)
+                await self.fill_text_field(modal, inp, ans)
 
         # 5. Handle Select Dropdowns
         selects = modal.locator("select")
-        for i in range(selects.count()):
+        sel_count = await selects.count()
+        for i in range(sel_count):
             sel = selects.nth(i)
-            if not sel.is_visible():
+            if not await sel.is_visible():
                 continue
             
             label_text = ""
-            sel_id = sel.get_attribute("id")
+            sel_id = await sel.get_attribute("id")
             if sel_id:
                 lbl = modal.locator(f"label[for='{sel_id}']")
-                if lbl.count() > 0:
-                    label_text = lbl.first.inner_text().strip()
+                if await lbl.count() > 0:
+                    lbl_text = await lbl.first.inner_text()
+                    label_text = lbl_text.strip()
             
             if not label_text:
                 try:
-                    label_text = sel.evaluate("el => { const lbl = el.closest('div').querySelector('label'); return lbl ? lbl.innerText : ''; }")
+                    label_text = await sel.evaluate("el => { const lbl = el.closest('div').querySelector('label'); return lbl ? lbl.innerText : ''; }")
                 except Exception:
                     pass
                     
             label_lower = label_text.lower()
             
             try:
-                val = sel.input_value()
+                val = await sel.input_value()
                 if val and val.lower() not in ["", "select", "choose"]:
-                    selected_text = sel.evaluate("el => el.options[el.selectedIndex].text").strip().lower()
+                    selected_text = await sel.evaluate("el => el.options[el.selectedIndex].text")
+                    selected_text = selected_text.strip().lower()
                     if selected_text and not any(p in selected_text for p in ["select", "choose", "placeholder"]):
                         continue
             except Exception:
@@ -1339,8 +1495,13 @@ Sincerely,
             
             try:
                 options = sel.locator("option")
-                opt_values = [options.nth(o).get_attribute("value") for o in range(options.count())]
-                opt_texts = [options.nth(o).inner_text().strip().lower() for o in range(options.count())]
+                opt_values = []
+                opt_texts = []
+                o_count = await options.count()
+                for o in range(o_count):
+                    opt_values.append(await options.nth(o).get_attribute("value"))
+                    o_text = await options.nth(o).inner_text()
+                    opt_texts.append(o_text.strip().lower())
                 
                 selected_val = None
                 if "work authorization" in label_lower or "authorized to work" in label_lower or "legally authorized" in label_lower:
@@ -1355,7 +1516,7 @@ Sincerely,
                             break
                 
                 if selected_val:
-                    sel.select_option(value=selected_val)
+                    await sel.select_option(value=selected_val)
                 else:
                     ans = question_engine.answer_question(label_text, self.profile, self.resume_data, self.exp_years)
                     matched_opt = None
@@ -1364,27 +1525,28 @@ Sincerely,
                             matched_opt = v
                             break
                     if matched_opt:
-                        sel.select_option(value=matched_opt)
+                        await sel.select_option(value=matched_opt)
                     else:
                         if len(opt_values) > 1:
-                            sel.select_option(value=opt_values[1])
+                            await sel.select_option(value=opt_values[1])
             except Exception as e:
-                print(f"Failed to handle select dropdown: {e}")
+                logger.error(f"Failed to handle select dropdown: {e}")
 
         # 6. Handle Checkboxes
         checkboxes = modal.locator("input[type='checkbox']")
-        for i in range(checkboxes.count()):
+        chk_count = await checkboxes.count()
+        for i in range(chk_count):
             chk = checkboxes.nth(i)
-            if not chk.is_checked():
+            if not await chk.is_checked():
                 try:
                     try:
-                        chk.check(timeout=2000)
+                        await chk.check(timeout=2000)
                     except Exception:
-                        chk.evaluate("el => el.click()")
+                        await chk.evaluate("el => el.click()")
                 except Exception as e:
-                    print(f"Could not check checkbox: {e}")
+                    logger.warning(f"Could not check checkbox: {e}")
 
-    def ask_user_for_field(self, page, label_text, element=None):
+    async def ask_user_for_field(self, page, label_text, element=None):
         print("\n" + "!"*60)
         print(f"ALERT: User input required for field: '{label_text}'")
         print("Please answer in the terminal or fill it directly in the Edge browser window.")
@@ -1394,14 +1556,14 @@ Sincerely,
         user_val = input(f"Provide value for '{label_text}' (or press ENTER if filled in browser): ").strip()
         if user_val and element:
             try:
-                tag_name = element.evaluate("el => el.tagName.toLowerCase()")
+                tag_name = await element.evaluate("el => el.tagName.toLowerCase()")
                 if tag_name == "select":
                     try:
-                        element.select_option(label=user_val, timeout=1000)
+                        await element.select_option(label=user_val, timeout=1000)
                     except Exception:
-                        element.select_option(value=user_val, timeout=1000)
+                        await element.select_option(value=user_val, timeout=1000)
                 else:
-                    element.fill(user_val)
+                    await element.fill(user_val)
             except Exception as e:
                 print(f"Could not fill field: {e}")
 
@@ -1426,4 +1588,4 @@ def log_stats():
 
 if __name__ == "__main__":
     agent = JobAppAgent()
-    agent.run()
+    asyncio.run(agent.run())

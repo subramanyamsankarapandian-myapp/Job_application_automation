@@ -1,6 +1,8 @@
 import os
 import json
 import datetime
+import time
+import asyncio
 import resume_parser
 import tailor_resume
 import agent
@@ -125,20 +127,24 @@ def test_database():
     try:
         db.init_db()
         test_url = f"http://test.job/{datetime.datetime.now().timestamp()}"
+        test_id = f"test_id_{datetime.datetime.now().timestamp()}"
         db.add_application(
-            job_url=test_url,
+            job_id=test_id,
+            job_title="ETL Specialist",
             company="TestDatabaseCompany",
-            role="ETL Specialist",
-            ats_platform="Lever",
+            location="Chennai",
+            application_type="Easy Apply",
+            easy_apply="Yes",
+            external_apply="No",
+            status="MANUAL_REQUIRED",
             resume_used="Test_Resume.pdf",
-            cover_letter_used="Test_CL.pdf",
-            status="Pending Review",
             match_score=85,
-            match_explanation="High tech fit"
+            application_url=test_url,
+            error_reason="High tech fit"
         )
         
         # Check duplicate logic
-        if not db.is_duplicate(test_url, "TestDatabaseCompany", "ETL Specialist"):
+        if not db.is_duplicate(test_id, "TestDatabaseCompany", "ETL Specialist"):
             print("  [FAIL] Database duplicate check failed to flag active pending application.")
             return False
             
@@ -146,18 +152,18 @@ def test_database():
         apps = db.get_applications()
         test_app = None
         for a in apps:
-            if a["job_url"] == test_url:
+            if a["job_id"] == test_id:
                 test_app = a
                 break
         if not test_app:
             print("  [FAIL] Could not retrieve the added application from database.")
             return False
             
-        db.update_status(test_app["id"], "Approved")
+        db.update_status(test_app["id"], "SUCCESS", "Form submitted successfully")
         updated_apps = db.get_applications()
         updated_app = next(a for a in updated_apps if a["id"] == test_app["id"])
-        if updated_app["status"] != "Approved":
-            print(f"  [FAIL] Failed to update application status. Expected 'Approved', got: {updated_app['status']}")
+        if updated_app["status"] != "SUCCESS":
+            print(f"  [FAIL] Failed to update application status. Expected 'SUCCESS', got: {updated_app['status']}")
             return False
             
         print("  [ OK ] SQLite Database CRUD operations verified successfully.")
@@ -213,10 +219,105 @@ def test_question_engine():
         print(f"  [FAIL] Question engine test threw an exception: {e}")
         return False
 
+def test_dashboard_stats():
+    print("\nTest 7: Validating Dashboard Analytics queries...")
+    try:
+        stats = db.get_dashboard_stats()
+        required_keys = ["total", "success_count", "failed_count", "today", "week", "month", "success_rate", "avg_score", "trend"]
+        for rk in required_keys:
+            if rk not in stats:
+                print(f"  [FAIL] Key '{rk}' missing from dashboard analytics.")
+                return False
+                
+        skills = db.get_top_skills_applied()
+        if not isinstance(skills, list):
+            print("  [FAIL] get_top_skills_applied did not return a list.")
+            return False
+            
+        print("  [ OK ] Dashboard analytics statistics queries verified successfully.")
+        return True
+    except Exception as e:
+        print(f"  [FAIL] Dashboard analytics test threw exception: {e}")
+        return False
+
+def test_resume_cleanup():
+    print("\nTest 8: Validating Resume Cleanup engine...")
+    try:
+        # Create a mock old file in output/generated_resumes
+        os.makedirs("output/generated_resumes", exist_ok=True)
+        mock_file = "output/generated_resumes/mock_old_file_test.docx"
+        with open(mock_file, "w") as f:
+            f.write("mock content")
+            
+        # Change file modified time to 10 days ago (10 * 24 * 3600 seconds)
+        ten_days_ago = time.time() - (10 * 24 * 3600)
+        os.utime(mock_file, (ten_days_ago, ten_days_ago))
+        
+        tailor_resume.cleanup_old_resumes()
+        
+        if os.path.exists(mock_file):
+            print("  [FAIL] Cleanup function did not delete file older than 7 days.")
+            try:
+                os.remove(mock_file)
+            except Exception:
+                pass
+            return False
+            
+        print("  [ OK ] Resume cache cleanup engine verified successfully.")
+        return True
+    except Exception as e:
+        print(f"  [FAIL] Resume cleanup test threw exception: {e}")
+        return False
+
+class MockLocator:
+    def __init__(self, visible=False):
+        self.visible = visible
+    async def is_visible(self):
+        return self.visible
+    @property
+    def first(self):
+        return self
+    def locator(self, selector):
+        return self
+
+class MockPage:
+    def __init__(self):
+        self.url = "https://linkedin.com"
+    def locator(self, selector):
+        return MockLocator(visible=False)
+
+def test_overlay_mock():
+    print("\nTest 9: Validating Asynchronous Overlay Handler unit test...")
+    try:
+        # Instantiate agent and test handle_linkedin_overlays asynchronously
+        import time
+        agent_obj = agent.JobAppAgent()
+        mock_page = MockPage()
+        
+        try:
+            loop = asyncio.get_event_loop()
+        except RuntimeError:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+        res = loop.run_until_complete(agent_obj.handle_linkedin_overlays(mock_page))
+        
+        if res is not False:
+            print("  [FAIL] Overlay mock check returned unexpected result.")
+            return False
+            
+        print("  [ OK ] Asynchronous overlay handler executes successfully.")
+        return True
+    except Exception as e:
+        print(f"  [FAIL] Overlay mock test threw exception: {e}")
+        return False
+
 def run_tests():
     print("="*60)
-    print("VALIDATION SUITE RUNNER V2")
+    print("PRODUCTION-GRADE VALIDATION SUITE RUNNER V3")
     print("="*60)
+    
+    import time
+    start_t = time.time()
     
     t1 = test_resume_parser()
     t2 = test_date_calculator()
@@ -224,21 +325,28 @@ def run_tests():
     t4 = test_resume_tailoring()
     t5 = test_database()
     t6 = test_question_engine()
+    t7 = test_dashboard_stats()
+    t8 = test_resume_cleanup()
+    t9 = test_overlay_mock()
     
+    duration = time.time() - start_t
     print("\n" + "="*60)
     print("TEST SUITE SUMMARY")
     print("="*60)
-    overall = "SUCCESS" if (t1 and t2 and t3 and t4 and t5 and t6) else "FAILED"
-    print(f"Overall Result: {overall}")
+    overall = "SUCCESS" if (t1 and t2 and t3 and t4 and t5 and t6 and t7 and t8 and t9) else "FAILED"
+    print(f"Overall Result: {overall} (Executed in {duration:.2f} seconds)")
     print(f"  - Test 1 (Resume Parsing):       {'PASS' if t1 else 'FAIL'}")
     print(f"  - Test 2 (Experience Calculator):{'PASS' if t2 else 'FAIL'}")
     print(f"  - Test 3 (V2 Matching Engine):   {'PASS' if t3 else 'FAIL'}")
     print(f"  - Test 4 (Resume/CL Tailoring):  {'PASS' if t4 else 'FAIL'}")
-    print(f"  - Test 5 (SQLite Database):      {'PASS' if t5 else 'FAIL'}")
+    print(f"  - Test 5 (SQLite Database V3):   {'PASS' if t5 else 'FAIL'}")
     print(f"  - Test 6 (Question Answering):   {'PASS' if t6 else 'FAIL'}")
+    print(f"  - Test 7 (Dashboard Analytics):  {'PASS' if t7 else 'FAIL'}")
+    print(f"  - Test 8 (Resume Cleanup):       {'PASS' if t8 else 'FAIL'}")
+    print(f"  - Test 9 (Async Overlay Mock):   {'PASS' if t9 else 'FAIL'}")
     print("="*60)
     
-    return t1 and t2 and t3 and t4 and t5 and t6
+    return t1 and t2 and t3 and t4 and t5 and t6 and t7 and t8 and t9
 
 if __name__ == "__main__":
     run_tests()
