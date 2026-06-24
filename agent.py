@@ -1405,23 +1405,59 @@ class JobAppAgent:
                             err_msgs = [await errors.nth(x).inner_text() for x in range(error_count)]
                             logger.warning(f"Form validation errors blocking step: {', '.join(err_msgs)}")
                             self.play_alert()
-                            print("\nManual Intervention Required: Form validation failed.")
-                            input("[Resolve errors in Edge, click Next manually if needed, then press ENTER here to resume]")
+                            print("\nManual Intervention Required: Form validation failed. Monitoring Edge for resolution...")
+                            for poll_idx in range(60):
+                                await asyncio.sleep(2)
+                                active_page = await self.ensure_page_active(page)
+                                if not active_page:
+                                    break
+                                page = active_page
+                                current_html = await page.content()
+                                if current_html != prev_html:
+                                    logger.info("Page transition detected. Resuming Easy Apply loop.")
+                                    break
+                                errors_now = page.locator(".artdeco-inline-feedback--error")
+                                if await errors_now.count() == 0:
+                                    logger.info("Validation errors cleared. Retrying next step.")
+                                    break
                         else:
                             logger.warning("Step click completed but page content remained unchanged.")
                     else:
                         step_number += 1
                 else:
                     self.play_alert()
-                    input("[No navigation buttons visible. Complete manually in Edge, then press ENTER here]")
-                    return
+                    print("\nNo navigation buttons visible. Complete manually in Edge or verify modal contents...")
+                    for _ in range(60):
+                        await asyncio.sleep(2)
+                        active_page = await self.ensure_page_active(page)
+                        if not active_page:
+                            break
+                        page = active_page
+                        next_btn_check = modal.locator("button:has-text('Next'), button[aria-label*='Continue to next step']").first
+                        review_btn_check = modal.locator("button:has-text('Review'), button[aria-label*='Review your application']").first
+                        submit_btn_check = modal.locator("button:has-text('Submit application'), button[aria-label*='Submit application']").first
+                        done_btn_check = page.locator("button:has-text('Done'), button[aria-label*='Dismiss']").first
+                        if await next_btn_check.is_visible() or await review_btn_check.is_visible() or await submit_btn_check.is_visible() or await done_btn_check.is_visible():
+                            logger.info("Navigation button became visible. Resuming Easy Apply loop.")
+                            break
+                    next_btn_check = modal.locator("button:has-text('Next'), button[aria-label*='Continue to next step']").first
+                    review_btn_check = modal.locator("button:has-text('Review'), button[aria-label*='Review your application']").first
+                    submit_btn_check = modal.locator("button:has-text('Submit application'), button[aria-label*='Submit application']").first
+                    if not (await next_btn_check.is_visible() or await review_btn_check.is_visible() or await submit_btn_check.is_visible()):
+                        logger.warning("Timeout waiting for navigation buttons. Exiting Easy Apply flow.")
+                        return
                     
             except Exception as e:
                 logger.error(f"Error handling modal step {step_number}: {e}")
                 log_error_to_file("modal_step", e, page.url, role, company)
                 await self.capture_safe_screenshot(page, "step_error")
                 self.play_alert()
-                input("[Resolve issue in Edge browser window and press ENTER to retry step...]")
+                print("\nException encountered in modal step. Waiting 30 seconds for manual resolution or Edge activity...")
+                for _ in range(15):
+                    await asyncio.sleep(2)
+                    active_page = await self.ensure_page_active(page)
+                    if not active_page:
+                        break
                 step_number += 1
                 
         logger.error("Modal loop limits exceeded. Recording application failure.")
@@ -1916,23 +1952,34 @@ class JobAppAgent:
     async def ask_user_for_field(self, page, label_text, element=None):
         print("\n" + "!"*60)
         print(f"ALERT: User input required for field: '{label_text}'")
-        print("Please answer in the terminal or fill it directly in the Edge browser window.")
+        print("Please fill it directly in the Edge browser window (60s timeout)...")
         print("!"*60)
         self.play_alert()
         
-        user_val = input(f"Provide value for '{label_text}' (or press ENTER if filled in browser): ").strip()
-        if user_val and element:
+        if not element:
+            await asyncio.sleep(5)
+            return
+            
+        # Poll the element in the browser for up to 60 seconds to see if the user fills it
+        for _ in range(30):
+            await asyncio.sleep(2)
+            active_page = await self.ensure_page_active(page)
+            if not active_page:
+                break
             try:
                 tag_name = await element.evaluate("el => el.tagName.toLowerCase()")
                 if tag_name == "select":
-                    try:
-                        await element.select_option(label=user_val, timeout=1000)
-                    except Exception:
-                        await element.select_option(value=user_val, timeout=1000)
+                    val = await element.evaluate("el => el.value")
+                    if val and val not in ["", "select", "choose"]:
+                        logger.info(f"User selected value '{val}' for dropdown in browser.")
+                        break
                 else:
-                    await element.fill(user_val)
-            except Exception as e:
-                print(f"Could not fill field: {e}")
+                    val = await element.input_value()
+                    if val.strip():
+                        logger.info(f"User filled text value '{val}' in browser.")
+                        break
+            except Exception:
+                break
 
 def log_stats():
     print("\n" + "="*50)

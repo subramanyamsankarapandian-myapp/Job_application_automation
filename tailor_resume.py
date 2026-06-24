@@ -328,18 +328,31 @@ def build_docx_resume(personal_info, summary, skills, experience, projects, educ
 
 def convert_docx_to_pdf(docx_path, pdf_path):
     print(f"Converting {docx_path} to PDF via Word COM...")
+    word = None
+    doc = None
     try:
+        import pythoncom
+        pythoncom.CoInitialize()
         word = win32com.client.Dispatch("Word.Application")
         word.Visible = False
         doc = word.Documents.Open(os.path.abspath(docx_path))
         doc.SaveAs(os.path.abspath(pdf_path), FileFormat=17)
-        doc.Close()
-        word.Quit()
         print(f"Successfully converted PDF saved to: {pdf_path}")
         return True
     except Exception as e:
         print(f"Error during Word COM conversion: {e}")
         return False
+    finally:
+        try:
+            if doc:
+                doc.Close(SaveChanges=False)
+        except Exception:
+            pass
+        try:
+            if word:
+                word.Quit()
+        except Exception:
+            pass
 
 def generate_tailored_resume(resume_data, jd_text, company_name, role_name):
     # Ensure generated resumes output folder exists

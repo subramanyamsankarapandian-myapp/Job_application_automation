@@ -96,7 +96,11 @@ def answer_question(question_text, profile, resume_data, exp_years=4):
 
     # 7. GPA / Education score
     if "gpa" in q_norm or "percentage" in q_norm or "marks" in q_norm:
-        return "8.5" # Reasonable default or can be read from profile
+        custom_map = profile.get("custom_answers", {})
+        for key, val in custom_map.items():
+            if key.lower() in q_norm:
+                return str(val)
+        return "8.5" # Reasonable default fallback
         
     # Check custom answers map from profile.json
     custom_map = profile.get("custom_answers", {})

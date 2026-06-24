@@ -133,15 +133,21 @@ def check_edge_connection():
 
 def check_word_com():
     print("\nChecking Microsoft Word COM generation status...")
+    word = None
     try:
         word = win32com.client.Dispatch("Word.Application")
         word.Visible = False
         print("  [ OK ] Microsoft Word COM interface is active and accessible.")
-        word.Quit()
         return True
     except Exception as e:
         print(f"  [FAIL] Microsoft Word COM interface failed: {e}")
         return False
+    finally:
+        try:
+            if word:
+                word.Quit()
+        except Exception:
+            pass
 
 def run_health_check():
     print("="*60)

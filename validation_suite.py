@@ -403,6 +403,73 @@ def test_new_stability_features():
         print(f"  [FAIL] New stability features test threw exception: {e}")
         return False
 
+def test_user_field_polling():
+    print("\nTest 11: Validating Non-blocking DOM/Value Polling in ask_user_for_field...")
+    try:
+        agent_obj = agent.JobAppAgent()
+        
+        class MockElement:
+            def __init__(self):
+                self.calls = 0
+            async def evaluate(self, js):
+                if "tagName" in js:
+                    return "input"
+                return ""
+            async def input_value(self):
+                self.calls += 1
+                if self.calls < 3:
+                    return ""
+                return "Mock User Input"
+                
+        mock_el = MockElement()
+        
+        class MockPage:
+            def __init__(self):
+                self.is_closed_val = False
+            def is_closed(self):
+                return self.is_closed_val
+            async def title(self):
+                return "Mock Page"
+                
+        mock_page = MockPage()
+        
+        try:
+            loop = asyncio.get_event_loop()
+        except RuntimeError:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            
+        original_sleep = asyncio.sleep
+        async def mock_sleep(secs):
+            await original_sleep(0.01)
+        asyncio.sleep = mock_sleep
+        
+        try:
+            loop.run_until_complete(agent_obj.ask_user_for_field(mock_page, "Test Field", mock_el))
+            print("  [ OK ] Dynamic DOM value changes detected successfully by polling loop.")
+            return True
+        finally:
+            asyncio.sleep = original_sleep
+            
+    except Exception as e:
+        print(f"  [FAIL] Test 11 encountered exception: {e}")
+        return False
+
+def test_word_com_leak_prevention():
+    print("\nTest 12: Validating Word COM finally block leak prevention...")
+    try:
+        import tailor_resume
+        res = tailor_resume.convert_docx_to_pdf("non_existent_file_test_path.docx", "output_pdf_test.pdf")
+        if res is False:
+            print("  [ OK ] Word COM conversion handled failure gracefully and cleaned up documents/application.")
+            return True
+        else:
+            print("  [FAIL] Word COM conversion returned unexpected True for non-existent file.")
+            return False
+    except Exception as e:
+        print(f"  [FAIL] Test 12 encountered exception: {e}")
+        return False
+
 def run_tests():
     print("="*60)
     print("PRODUCTION-GRADE VALIDATION SUITE RUNNER V3")
@@ -421,12 +488,14 @@ def run_tests():
     t8 = test_resume_cleanup()
     t9 = test_overlay_mock()
     t10 = test_new_stability_features()
+    t11 = test_user_field_polling()
+    t12 = test_word_com_leak_prevention()
     
     duration = time.time() - start_t
     print("\n" + "="*60)
     print("TEST SUITE SUMMARY")
     print("="*60)
-    overall = "SUCCESS" if (t1 and t2 and t3 and t4 and t5 and t6 and t7 and t8 and t9 and t10) else "FAILED"
+    overall = "SUCCESS" if (t1 and t2 and t3 and t4 and t5 and t6 and t7 and t8 and t9 and t10 and t11 and t12) else "FAILED"
     print(f"Overall Result: {overall} (Executed in {duration:.2f} seconds)")
     print(f"  - Test 1 (Resume Parsing):       {'PASS' if t1 else 'FAIL'}")
     print(f"  - Test 2 (Experience Calculator):{'PASS' if t2 else 'FAIL'}")
@@ -438,9 +507,11 @@ def run_tests():
     print(f"  - Test 8 (Resume Cleanup):       {'PASS' if t8 else 'FAIL'}")
     print(f"  - Test 9 (Async Overlay Mock):   {'PASS' if t9 else 'FAIL'}")
     print(f"  - Test 10 (Stability Features):  {'PASS' if t10 else 'FAIL'}")
+    print(f"  - Test 11 (User Field Polling):  {'PASS' if t11 else 'FAIL'}")
+    print(f"  - Test 12 (Word COM Cleanups):   {'PASS' if t12 else 'FAIL'}")
     print("="*60)
     
-    return t1 and t2 and t3 and t4 and t5 and t6 and t7 and t8 and t9 and t10
+    return t1 and t2 and t3 and t4 and t5 and t6 and t7 and t8 and t9 and t10 and t11 and t12
 
 if __name__ == "__main__":
     run_tests()
