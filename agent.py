@@ -415,7 +415,7 @@ class JobAppAgent:
                         return True
 
             # 2. Check for generic warning alert modals / notification panels
-            alert_modal = page.locator("role=alertdialog, .artdeco-modal, [class*='dialog-container']").first
+            alert_modal = page.locator("[role='alertdialog'], .artdeco-modal, [class*='dialog-container']").first
             if await alert_modal.is_visible():
                 alert_text = await alert_modal.inner_text()
                 alert_text_lower = alert_text.lower()
@@ -436,14 +436,15 @@ class JobAppAgent:
             logger.warning(f"Error running handle_linkedin_overlays: {e}")
         return False
 
-    async def safe_click(self, page, locator, timeout=5000):
+    async def safe_click(self, page, locator, timeout=5000, handle_overlays=True):
         # Apply anti-detection random delays before click
         await asyncio.sleep(random.uniform(0.5, 1.2))
         await self.random_mouse_movement(page)
         
         for attempt in range(1, 4):
             # 1. Look for and clear modal overlays first
-            await self.handle_linkedin_overlays(page)
+            if handle_overlays:
+                await self.handle_linkedin_overlays(page)
             
             try:
                 # 2. Wait for element to be visible and enabled
@@ -529,7 +530,7 @@ class JobAppAgent:
             if await discard_dialog.is_visible():
                 discard_btn = discard_dialog.locator("button:has-text('Discard'), button:has-text('Yes, discard')").first
                 if await discard_btn.is_visible():
-                    await self.safe_click(page, discard_btn)
+                    await self.safe_click(page, discard_btn, handle_overlays=False)
                     await asyncio.sleep(1.5)
         except Exception:
             pass
@@ -539,13 +540,13 @@ class JobAppAgent:
             if await easy_apply_modal.is_visible():
                 close_btn = easy_apply_modal.locator("button[aria-label*='Dismiss']").first
                 if await close_btn.is_visible():
-                    await self.safe_click(page, close_btn)
+                    await self.safe_click(page, close_btn, handle_overlays=False)
                     await asyncio.sleep(1)
                     discard_dialog = page.locator("[data-test-modal-id='data-test-easy-apply-discard-confirmation']").first
                     if await discard_dialog.is_visible():
                         discard_btn = discard_dialog.locator("button:has-text('Discard'), button:has-text('Yes, discard')").first
                         if await discard_btn.is_visible():
-                            await self.safe_click(page, discard_btn)
+                            await self.safe_click(page, discard_btn, handle_overlays=False)
                             await asyncio.sleep(1)
         except Exception:
             pass
