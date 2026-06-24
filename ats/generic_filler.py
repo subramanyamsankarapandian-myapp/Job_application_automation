@@ -1,0 +1,244 @@
+import asyncio
+import os
+import re
+import logging
+import question_engine
+import winsound
+
+logger = logging.getLogger("platform.ats")
+
+def play_alert():
+    try:
+        winsound.Beep(1000, 500)
+    except Exception:
+        pass
+
+async def detect_captcha(page):
+    captcha_selectors = [
+        "iframe[src*='recaptcha']",
+        "iframe[src*='hcaptcha']",
+        "iframe[src*='arkose']",
+        ".g-recaptcha",
+        ".h-captcha",
+        "#captcha-container",
+        "iframe[title*='recaptcha']",
+        "iframe[title*='hcaptcha']"
+    ]
+    for sel in captcha_selectors:
+        try:
+            if await page.locator(sel).first.is_visible():
+                return True
+        except Exception:
+            pass
+            
+    # Check body text for captcha indications
+    try:
+        body_text = await page.locator("body").inner_text()
+        if any(x in body_text.lower() for x in ["solve the captcha", "security verification", "verify you are human", "please verify you are a human"]):
+            return True
+    except Exception:
+        pass
+        
+    return False
+
+async def handle_captcha_pause(page):
+    if await detect_captcha(page):
+        print("\n" + "!" * 60)
+        print("ALERT: CAPTCHA / SECURITY CHALLENGE DETECTED on external ATS site.")
+        print("Please solve the CAPTCHA in the browser window manually.")
+        print("!" * 60 + "\n")
+        play_alert()
+        # Poll up to 5 minutes (150 iterations * 2s) for CAPTCHA to be solved
+        for _ in range(150):
+            await asyncio.sleep(2)
+            try:
+                if page.is_closed():
+                    break
+                if not await detect_captcha(page):
+                    print("CAPTCHA/Security challenge cleared. Resuming automation.")
+                    return True
+            except Exception:
+                break
+        return True
+    return False
+
+async def fill_inputs(page, profile, resume_path, cover_letter_path):
+    # 1. Upload Resume
+    try:
+        resume_inputs = page.locator("input[type='file'][name*='resume'], input[type='file'][id*='resume'], input[type='file'][accept*='pdf'], input[type='file'][data-automation-id*='resume'], input[type='file'][data-automation-id*='fileUploadInput']").all()
+        for inp in resume_inputs:
+            if await inp.is_visible():
+                await inp.set_input_files(resume_path)
+                logger.info(f"Uploaded resume to input file.")
+                await asyncio.sleep(2)
+                break
+    except Exception as e:
+        logger.warning(f"Resume upload check: {e}")
+
+    # 2. Upload Cover Letter
+    try:
+        cl_inputs = page.locator("input[type='file'][name*='cover'], input[type='file'][id*='cover']").all()
+        for inp in cl_inputs:
+            if await inp.is_visible() and cover_letter_path:
+                await inp.set_input_files(cover_letter_path)
+                logger.info(f"Uploaded cover letter.")
+                await asyncio.sleep(2)
+                break
+    except Exception as e:
+        logger.warning(f"Cover letter upload check: {e}")
+
+    # 3. Fill Text & Email & Tel inputs
+    inputs = page.locator("input[type='text'], input[type='email'], input[type='tel'], textarea")
+    count = await inputs.count()
+    for i in range(count):
+        inp = inputs.nth(i)
+        if not await inp.is_visible() or not await inp.is_editable():
+            continue
+            
+        val = await inp.input_value()
+        if val: # already filled
+            continue
+            
+        # Extract label / context
+        label_text = ""
+        inp_id = await inp.get_attribute("id")
+        name_attr = (await inp.get_attribute("name") or "").lower()
+        placeholder = (await inp.get_attribute("placeholder") or "").lower()
+        
+        if inp_id:
+            lbl = page.locator(f"label[for='{inp_id}']").first
+            if await lbl.count() > 0:
+                label_text = await lbl.inner_text()
+                
+        if not label_text:
+            try:
+                label_text = await inp.evaluate("el => { const div = el.closest('div'); if (!div) return ''; const lbl = div.querySelector('label'); return lbl ? lbl.innerText : ''; }")
+            except Exception:
+                pass
+                
+        label_lower = label_text.lower()
+        ans = ""
+        
+        # Determine appropriate answer
+        if "first name" in label_lower or "first_name" in name_attr or "firstname" in name_attr:
+            ans = profile["personal_info"]["name"].split()[0]
+        elif "last name" in label_lower or "last_name" in name_attr or "lastname" in name_attr:
+            last_names = profile["personal_info"]["name"].split()[1:]
+            ans = " ".join(last_names) if last_names else ""
+        elif "email" in label_lower or "email" in name_attr or "email" in placeholder:
+            ans = profile["personal_info"]["email"]
+        elif "phone" in label_lower or "phone" in name_attr or "tel" in name_attr or "phone" in placeholder:
+            ans = profile["personal_info"]["phone"]
+        elif "linkedin" in label_lower or "linkedin" in name_attr or "linkedin" in placeholder:
+            ans = profile["personal_info"].get("linkedin", "")
+        elif "github" in label_lower or "github" in name_attr or "github" in placeholder:
+            ans = profile["personal_info"].get("github", "")
+        elif "portfolio" in label_lower or "portfolio" in name_attr or "website" in label_lower or "website" in name_attr:
+            ans = profile["personal_info"].get("portfolio", "")
+        elif label_text:
+            ans = question_engine.answer_question(label_text, profile, profile)
+            
+        if ans:
+            try:
+                await inp.fill(str(ans))
+                logger.info(f"Centralized Filler: Filled field '{label_text or name_attr}' with '{ans}'")
+                await asyncio.sleep(0.2)
+            except Exception as fill_err:
+                logger.warning(f"Could not fill field: {fill_err}")
+
+    # 4. Handle select dropdowns
+    selects = page.locator("select")
+    sel_count = await selects.count()
+    for i in range(sel_count):
+        sel = selects.nth(i)
+        if not await sel.is_visible():
+            continue
+            
+        # Get label
+        label_text = ""
+        sel_id = await sel.get_attribute("id")
+        if sel_id:
+            lbl = page.locator(f"label[for='{sel_id}']").first
+            if await lbl.count() > 0:
+                label_text = await lbl.inner_text()
+        if not label_text:
+            try:
+                label_text = await sel.evaluate("el => { const div = el.closest('div'); if (!div) return ''; const lbl = div.querySelector('label'); return lbl ? lbl.innerText : ''; }")
+            except Exception:
+                pass
+                
+        if label_text:
+            ans = question_engine.answer_question(label_text, profile, profile)
+            try:
+                options = sel.locator("option")
+                opt_count = await options.count()
+                for o_idx in range(opt_count):
+                    opt = options.nth(o_idx)
+                    opt_val = await opt.get_attribute("value") or ""
+                    opt_text = await opt.inner_text()
+                    if ans.lower() in opt_text.lower() or opt_text.lower() in ans.lower():
+                        await sel.select_option(value=opt_val)
+                        logger.info(f"Centralized Filler: Selected '{opt_text}' for '{label_text}'")
+                        break
+            except Exception:
+                pass
+
+    # 5. Handle checkboxes (required legal consent / disclosures)
+    checkboxes = page.locator("input[type='checkbox']")
+    chk_count = await checkboxes.count()
+    for i in range(chk_count):
+        chk = checkboxes.nth(i)
+        if await chk.is_visible() and not await chk.is_checked():
+            try:
+                await chk.click()
+                logger.info("Centralized Filler: Toggled consent checkbox.")
+            except Exception:
+                pass
+
+async def navigate_step(page):
+    nav_selectors = [
+        "button:has-text('Next')", "button:has-text('Continue')", "button:has-text('Save & Continue')",
+        "button:has-text('Next Step')", "input[type='submit'][value*='Next']", "input[type='submit'][value*='Continue']",
+        "button[data-automation-id='bottomPlaybookSubmitButton']", "button[data-automation-id='next']"
+    ]
+    for sel in nav_selectors:
+        btn = page.locator(sel).first
+        if await btn.is_visible() and await btn.is_enabled():
+            logger.info(f"Centralized Filler: Clicking step navigation button: '{sel}'")
+            await btn.click()
+            await asyncio.sleep(3)
+            return True
+    return False
+
+async def click_submit(page):
+    submit_selectors = [
+        "button:has-text('Submit')", "button:has-text('Submit Application')", "button:has-text('Apply')",
+        "input[type='submit'][value*='Submit']", "input[type='submit'][value*='Apply']"
+    ]
+    for sel in submit_selectors:
+        btn = page.locator(sel).first
+        if await btn.is_visible() and await btn.is_enabled():
+            logger.info(f"Centralized Filler: Clicking final submission button: '{sel}'")
+            await btn.click()
+            await asyncio.sleep(4)
+            return True
+    return False
+
+async def detect_success(page):
+    success_indicators = [
+        "thank you", "application received", "successfully applied", "application submitted",
+        "your application has been received", "thanks for applying", "done"
+    ]
+    try:
+        body_text = await page.locator("body").inner_text()
+        body_lower = body_text.lower()
+        if any(ind in body_lower for ind in success_indicators):
+            return True
+    except Exception:
+        pass
+        
+    url_lower = page.url.lower()
+    if any(ind in url_lower for ind in ["success", "thank-you", "thankyou", "submitted", "confirmation"]):
+        return True
+        
+    return False

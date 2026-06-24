@@ -50,7 +50,7 @@ def log_error_to_file(log_type, exception, url, title, company):
 
 # Dynamic loading of ATS automation handlers
 ats_modules = {}
-for p in ['workday', 'greenhouse', 'lever', 'oracle', 'successfactors', 'icims', 'smartrecruiters', 'taleo', 'ashby', 'jobvite']:
+for p in ['workday', 'greenhouse', 'lever', 'oracle', 'successfactors', 'icims', 'smartrecruiters', 'taleo', 'ashby', 'jobvite', 'bamboohr']:
     try:
         ats_modules[p] = importlib.import_module(f"ats.{p}")
     except Exception as e:
@@ -450,6 +450,61 @@ class JobAppAgent:
             logger.warning(f"Failed to capture safe screenshot: {e}")
             return ""
 
+    async def ensure_page_active(self, page):
+        try:
+            if not page or page.is_closed():
+                logger.warning("Target page is closed or invalid. Attempting to recover...")
+                try:
+                    # 1. Try to recover from the active page's context if still valid
+                    if page and hasattr(page, 'context') and page.context:
+                        for ctx in page.context.browser.contexts:
+                            if len(ctx.pages) > 0:
+                                recovered_page = ctx.pages[0]
+                                if not recovered_page.is_closed():
+                                    logger.info("Recovered active page from browser context.")
+                                    return recovered_page
+                except Exception:
+                    pass
+                # 2. Try to recover from our instance browser contexts
+                try:
+                    if hasattr(self, 'browser') and self.browser.is_connected():
+                        for ctx in self.browser.contexts:
+                            if len(ctx.pages) > 0:
+                                recovered_page = ctx.pages[0]
+                                if not recovered_page.is_closed():
+                                    logger.info("Recovered active page from instance browser.")
+                                    return recovered_page
+                except Exception:
+                    pass
+                return None
+            await page.title()
+            return page
+        except Exception as e:
+            logger.warning(f"Page active check failed: {e}. Attempting browser CDP reconnection...")
+            try:
+                # Cleanup existing connection if any
+                try:
+                    if hasattr(self, 'browser'):
+                        await self.browser.close()
+                except Exception:
+                    pass
+                try:
+                    if hasattr(self, 'playwright'):
+                        await self.playwright.stop()
+                except Exception:
+                    pass
+
+                self.playwright = await async_playwright().start()
+                self.browser = await self.playwright.chromium.connect_over_cdp(f"http://{self.config['browser']['debugging_host']}:{self.config['browser']['debugging_port']}")
+                context = self.browser.contexts[0]
+                recovered_page = context.pages[0] if len(context.pages) > 0 else await context.new_page()
+                await recovered_page.title()
+                logger.info("Successfully reconnected to Edge browser via CDP.")
+                return recovered_page
+            except Exception as reconnect_err:
+                logger.error(f"Failed to reconnect to Edge CDP: {reconnect_err}")
+                return None
+
     async def random_mouse_movement(self, page):
         try:
             x = random.randint(100, 800)
@@ -527,11 +582,37 @@ class JobAppAgent:
                         await close_btn.click()
                         await page.wait_for_timeout(1000)
                         return True
+
+            # 3. Detect and close autocomplete/typeahead dropdowns if they are open and might block pointer events
+            autocomplete_selectors = [
+                ".search-typeahead-v2__hit--autocomplete",
+                ".search-typeahead-v2__hit",
+                "[role='listbox']",
+                ".basic-typeahead__triggered-content",
+                ".typeahead-item"
+            ]
+            for sel in autocomplete_selectors:
+                try:
+                    loc = page.locator(sel).first
+                    if await loc.is_visible():
+                        logger.info(f"Overlay Interceptor: Autocomplete suggestion dropdown '{sel}' detected. Dismissing with Escape.")
+                        await page.keyboard.press("Escape")
+                        await page.wait_for_timeout(300)
+                        break
+                except Exception:
+                    pass
         except Exception as e:
             logger.warning(f"Error running handle_linkedin_overlays: {e}")
         return False
 
     async def safe_click(self, page, locator, timeout=5000, handle_overlays=True):
+        # 0. Ensure page is active and recover if closed
+        active_page = await self.ensure_page_active(page)
+        if not active_page:
+            logger.error("safe_click: No active page available.")
+            return False
+        page = active_page
+
         # Apply anti-detection random delays before click
         await asyncio.sleep(random.uniform(0.5, 1.2))
         await self.random_mouse_movement(page)
@@ -553,6 +634,7 @@ class JobAppAgent:
                 
                 # 4. Standard click
                 await locator.click(timeout=timeout)
+                logger.info("safe_click: Standard click strategy succeeded.")
                 return True
             except Exception as e:
                 logger.info(f"Standard click failed (attempt {attempt}/3): {e}. Retrying fallbacks...")
@@ -563,6 +645,7 @@ class JobAppAgent:
                 # Force click fallback
                 try:
                     await locator.click(force=True, timeout=2000)
+                    logger.info("safe_click: Force click strategy succeeded.")
                     return True
                 except Exception:
                     pass
@@ -570,6 +653,7 @@ class JobAppAgent:
                 # JS click fallback
                 try:
                     await locator.evaluate("el => el.click()")
+                    logger.info("safe_click: JS click strategy succeeded.")
                     return True
                 except Exception:
                     pass
@@ -591,6 +675,58 @@ class JobAppAgent:
             await inp.fill("")
             # Type character by character with random human-like delays
             await inp.press_sequentially(str(value), delay=random.uniform(50, 150))
+            
+            # Autocomplete / Typeahead suggestion checking
+            is_autocomplete = False
+            role_attr = await inp.get_attribute("role") or ""
+            autocomplete_attr = await inp.get_attribute("aria-autocomplete") or ""
+            id_attr = (await inp.get_attribute("id") or "").lower()
+            name_attr = (await inp.get_attribute("name") or "").lower()
+            
+            if (role_attr == "combobox" or 
+                autocomplete_attr in ["list", "both"] or 
+                any(k in id_attr or k in name_attr for k in ["city", "location", "state", "country", "company", "school", "university", "degree", "discipline"])):
+                is_autocomplete = True
+                
+            if is_autocomplete:
+                logger.info(f"Detected autocomplete field (id={id_attr}, name={name_attr}). Waiting for suggestions...")
+                suggestion_selectors = [
+                    ".search-typeahead-v2__hit",
+                    ".search-typeahead-v2__hit--autocomplete",
+                    "[role='listbox'] [role='option']",
+                    "[role='listbox'] li",
+                    "[class*='typeahead-v2__hit']",
+                    ".basic-typeahead__triggered-content li",
+                    ".typeahead-item"
+                ]
+                
+                suggestion_item = None
+                for sel in suggestion_selectors:
+                    items = page.locator(sel)
+                    try:
+                        # Wait briefly for first item to be visible
+                        await items.first.wait_for(state="visible", timeout=1500)
+                        if await items.first.is_visible():
+                            suggestion_item = items.first
+                            break
+                    except Exception:
+                        pass
+                
+                if suggestion_item:
+                    logger.info("Found autocomplete suggestion. Selecting first item...")
+                    try:
+                        await suggestion_item.click(timeout=2000)
+                    except Exception:
+                        logger.info("Clicking suggestion failed. Falling back to keypresses...")
+                        await inp.press("ArrowDown")
+                        await page.wait_for_timeout(200)
+                        await inp.press("Enter")
+                    await page.wait_for_timeout(500)
+                else:
+                    logger.info("No autocomplete suggestions popped up. Dismissing dropdown with Escape.")
+                    await inp.press("Escape")
+                    await page.wait_for_timeout(300)
+                    
             return True
         except Exception as e:
             logger.error(f"Error filling text field: {e}")
@@ -832,28 +968,35 @@ class JobAppAgent:
         
         logger.info(f"Connecting to Edge over CDP ({self.config['browser']['debugging_host']}:{self.config['browser']['debugging_port']})...")
         
-        async with async_playwright() as p:
-            try:
-                browser = await p.chromium.connect_over_cdp(f"http://{self.config['browser']['debugging_host']}:{self.config['browser']['debugging_port']}")
-            except Exception as e:
-                logger.error(f"Could not connect to Edge on debugging port. Make sure launch_edge.py was run. Error: {e}")
-                return
-                
-            context = browser.contexts[0]
-            page = context.pages[0] if len(context.pages) > 0 else await context.new_page()
+        self.playwright = await async_playwright().start()
+        try:
+            self.browser = await self.playwright.chromium.connect_over_cdp(f"http://{self.config['browser']['debugging_host']}:{self.config['browser']['debugging_port']}")
+        except Exception as e:
+            logger.error(f"Could not connect to Edge on debugging port. Make sure launch_edge.py was run. Error: {e}")
+            await self.playwright.stop()
+            return
             
-            await self.clear_overlays(page)
-            
-            roles = self.profile.get("preferred_roles", [])
-            locations = self.profile.get("preferred_locations", ["India"])
-            
+        context = self.browser.contexts[0]
+        page = context.pages[0] if len(context.pages) > 0 else await context.new_page()
+        
+        await self.clear_overlays(page)
+        
+        roles = self.profile.get("preferred_roles", [])
+        locations = self.profile.get("preferred_locations", ["India"])
+        
+        try:
             for role in roles:
                 for loc in locations:
                     logger.info(f"\nSearching for: {role} in {loc}")
                     await self.search_jobs(page, role, loc)
-                    
+        finally:
             log_stats()
             self.generate_daily_html_report()
+            try:
+                await self.browser.close()
+            except Exception:
+                pass
+            await self.playwright.stop()
 
     async def search_jobs(self, page, role_query, location_query):
         await self.check_security_challenge(page)
@@ -1096,10 +1239,50 @@ class JobAppAgent:
         
         step_number = 1
         max_steps = 15
+        stuck_counter = 0
+        last_state_text = ""
         
         # Click through step forms
         while step_number <= max_steps:
+            # 0. Ensure page is active and recover if closed
+            active_page = await self.ensure_page_active(page)
+            if not active_page:
+                logger.error("Browser page closed or disconnected during Easy Apply step loop.")
+                db.add_application(job_id, role, company, location, "Easy Apply", "Yes", "No", "FAILED", os.path.basename(tailored_pdf_abs), score, page.url, "Browser page closed during review pause")
+                stats["failed"] += 1
+                return
+            page = active_page
+            
             await self.check_security_challenge(page)
+            
+            # Step screenshot
+            await self.capture_safe_screenshot(page, f"step_{step_number}")
+            
+            # Anti-stuck state validation
+            try:
+                modal_el = page.locator(".jobs-easy-apply-modal, [class*='easy-apply-modal']").first
+                if await modal_el.is_visible():
+                    current_state_text = re.sub(r'\s+', ' ', await modal_el.inner_text()).strip()
+                    if current_state_text == last_state_text:
+                        stuck_counter += 1
+                        logger.warning(f"Modal state did not advance (Stuck counter: {stuck_counter}/3)")
+                        if stuck_counter >= 3:
+                            await self.capture_safe_screenshot(page, "stuck_modal_loop")
+                            errors = page.locator(".artdeco-inline-feedback--error")
+                            err_msgs = []
+                            if await errors.count() > 0:
+                                err_msgs = [await errors.nth(x).inner_text() for x in range(await errors.count())]
+                            err_str = ", ".join(err_msgs) if err_msgs else "Form validation stuck on step"
+                            logger.error(f"Form validation is stuck: {err_str}")
+                            db.add_application(job_id, role, company, location, "Easy Apply", "Yes", "No", "FAILED", os.path.basename(tailored_pdf_abs), score, page.url, f"Stuck: {err_str}")
+                            stats["failed"] += 1
+                            await self.clear_overlays(page)
+                            return
+                    else:
+                        stuck_counter = 0
+                        last_state_text = current_state_text
+            except Exception as state_err:
+                logger.warning(f"Could not calculate modal state text: {state_err}")
             
             try:
                 # Resolve overlays before filling fields
@@ -1112,13 +1295,10 @@ class JobAppAgent:
                 
                 if await submit_btn.is_visible():
                     logger.info("Final submission step reached. Capturing screenshot...")
-                    
-                    # Capture screenshot: Before Submit
                     await self.capture_safe_screenshot(page, "before_submit")
                     
                     review_mode = self.profile.get("review_mode", True)
                     if review_mode:
-                        # Queue with status MANUAL_REQUIRED
                         db.add_application(
                             job_id=job_id,
                             job_title=role,
@@ -1142,6 +1322,12 @@ class JobAppAgent:
                         
                         approved = False
                         while True:
+                            active_page = await self.ensure_page_active(page)
+                            if not active_page:
+                                logger.error("Browser page closed while waiting for dashboard review action.")
+                                return
+                            page = active_page
+                            
                             apps = db.get_applications()
                             app = next((a for a in apps if a["job_id"] == str(job_id) or a["application_url"] == page.url), None)
                             if app:
@@ -1161,62 +1347,68 @@ class JobAppAgent:
                     await self.safe_click(page, submit_btn)
                     await asyncio.sleep(4)
                     
-                    # Capture screenshot: After Submit
                     await self.capture_safe_screenshot(page, "after_submit")
                     
-                    logger.info("LinkedIn Easy Apply submitted successfully!")
-                    stats["applied"] += 1
-                    
-                    db.add_application(
-                        job_id=job_id,
-                        job_title=role,
-                        company=company,
-                        location=location,
-                        application_type="Easy Apply",
-                        easy_apply="Yes",
-                        external_apply="No",
-                        status="SUCCESS",
-                        resume_used=os.path.basename(tailored_pdf_abs),
-                        match_score=score,
-                        application_url=page.url,
-                        error_reason="N/A"
-                    )
-                    
-                    self.append_to_csv(company, role, location, score, explanation, os.path.basename(tailored_pdf_abs), page.url, "Submitted")
-                    self.applied_jobs.add((company.strip().lower(), role.strip().lower()))
-                    if job_id:
-                        self.applied_jobs.add(str(job_id))
+                    # Verify no validation errors remain
+                    errors = page.locator(".artdeco-inline-feedback--error")
+                    success = True
+                    if await errors.count() > 0:
+                        err_msgs = [await errors.nth(x).inner_text() for x in range(await errors.count())]
+                        logger.error(f"Inline feedback errors detected after Submit: {err_msgs}")
+                        success = False
                         
-                    done_btn = page.locator("button:has-text('Done'), button[aria-label*='Dismiss']").first
-                    if await done_btn.is_visible():
-                        await self.safe_click(page, done_btn)
-                    return
-                    
+                    if success:
+                        logger.info("LinkedIn Easy Apply submitted successfully!")
+                        stats["applied"] += 1
+                        
+                        db.add_application(
+                            job_id=job_id,
+                            job_title=role,
+                            company=company,
+                            location=location,
+                            application_type="Easy Apply",
+                            easy_apply="Yes",
+                            external_apply="No",
+                            status="SUCCESS",
+                            resume_used=os.path.basename(tailored_pdf_abs),
+                            match_score=score,
+                            application_url=page.url,
+                            error_reason="N/A"
+                        )
+                        
+                        self.append_to_csv(company, role, location, score, explanation, os.path.basename(tailored_pdf_abs), page.url, "Submitted")
+                        self.applied_jobs.add((company.strip().lower(), role.strip().lower()))
+                        if job_id:
+                            self.applied_jobs.add(str(job_id))
+                            
+                        done_btn = page.locator("button:has-text('Done'), button[aria-label*='Dismiss']").first
+                        if await done_btn.is_visible():
+                            await self.safe_click(page, done_btn)
+                        return
+                    else:
+                        raise EasyApplyError(f"Submit validation error: {', '.join(err_msgs)}")
+                        
                 elif await review_btn.is_visible():
                     await self.safe_click(page, review_btn)
                     await asyncio.sleep(1.5)
                     step_number += 1
                 elif await next_btn.is_visible():
-                    # Check if clicking next moves us forward
                     prev_html = await page.content()
                     await self.safe_click(page, next_btn)
                     await asyncio.sleep(2.0)
                     new_html = await page.content()
                     
-                    # If HTML is identical, we did not move forward (likely validation error)
                     if prev_html == new_html:
-                        # Check validation errors
                         errors = page.locator(".artdeco-inline-feedback--error")
                         error_count = await errors.count()
                         if error_count > 0:
                             err_msgs = [await errors.nth(x).inner_text() for x in range(error_count)]
                             logger.warning(f"Form validation errors blocking step: {', '.join(err_msgs)}")
-                            # Sound alert and prompt manual intervention
                             self.play_alert()
                             print("\nManual Intervention Required: Form validation failed.")
                             input("[Resolve errors in Edge, click Next manually if needed, then press ENTER here to resume]")
                         else:
-                            step_number += 1
+                            logger.warning("Step click completed but page content remained unchanged.")
                     else:
                         step_number += 1
                 else:
@@ -1235,15 +1427,24 @@ class JobAppAgent:
         logger.error("Modal loop limits exceeded. Recording application failure.")
         db.add_application(job_id, role, company, location, "Easy Apply", "Yes", "No", "FAILED", os.path.basename(tailored_pdf_abs), score, page.url, "Exceeded modal step bounds")
         stats["failed"] += 1
-
+ 
     async def handle_external_job(self, page, ext_apply_btn, company, title, score, explanation, jd_text, job_id=""):
         try:
             logger.info(f"External Apply job discovered: '{title}' at '{company}'. Finding application landing url...")
             
-            # Expect click to open target external tab page
-            async with page.context.expect_page() as new_page_info:
-                await self.safe_click(page, ext_apply_btn)
-            ext_page = await new_page_info.value
+            ext_page = None
+            try:
+                async with page.context.expect_page(timeout=10000) as new_page_info:
+                    await self.safe_click(page, ext_apply_btn)
+                ext_page = await new_page_info.value
+            except Exception as e:
+                logger.warning(f"New tab didn't open. Checking if the current tab redirected or if we can locate the active page: {e}")
+                pages = page.context.pages
+                if len(pages) > 1:
+                    ext_page = pages[-1]
+                else:
+                    ext_page = page
+                    
             await ext_page.wait_for_load_state("domcontentloaded")
             await asyncio.sleep(3)
             ext_url = ext_page.url
@@ -1287,6 +1488,12 @@ class JobAppAgent:
                 
                 approved = False
                 while True:
+                    active_ext = await self.ensure_page_active(ext_page)
+                    if not active_ext:
+                        logger.error("External ATS page closed while waiting for dashboard review action.")
+                        return
+                    ext_page = active_ext
+                    
                     apps = db.get_applications()
                     app = next((a for a in apps if a["application_url"] == ext_url or a["job_id"] == str(job_id)), None)
                     if app:
@@ -1299,7 +1506,10 @@ class JobAppAgent:
                     
                 if not approved:
                     logger.info("Application rejected/skipped via dashboard.")
-                    await ext_page.close()
+                    try:
+                        await ext_page.close()
+                    except Exception:
+                        pass
                     return
             
             # Autofill external fields using matching ATS modules
@@ -1318,11 +1528,38 @@ class JobAppAgent:
             
             # Prompt manual verify and submit
             self.play_alert()
-            print("\nExternal Application Autofilled.")
-            input("[Verify details, click Submit in Edge, then press ENTER here to log as SUCCESS]")
+            logger.info("External Application Autofilled. Monitoring for submission or tab closure...")
             
-            # Capture screenshot: After Submit
-            await self.capture_safe_screenshot(ext_page, "after_external_submit")
+            is_success = False
+            import ats.generic_filler as generic_filler
+            
+            # Poll for up to 60 seconds (30 iterations * 2s)
+            for poll_idx in range(30):
+                active_ext = await self.ensure_page_active(ext_page)
+                if not active_ext:
+                    logger.info("External page closed by user. Proceeding.")
+                    break
+                ext_page = active_ext
+                
+                is_success = await generic_filler.detect_success(ext_page)
+                if is_success:
+                    logger.info("External application success page detected dynamically!")
+                    break
+                await asyncio.sleep(2)
+            
+            # Ensure page is active before screenshot / database update
+            active_ext = await self.ensure_page_active(ext_page)
+            if active_ext:
+                ext_page = active_ext
+                await self.capture_safe_screenshot(ext_page, "after_external_submit")
+                if not is_success:
+                    is_success = await generic_filler.detect_success(ext_page)
+                if is_success:
+                    logger.info("External application success page detected!")
+                else:
+                    logger.info("External application completed (timeout or manual action).")
+            else:
+                logger.warning("External page was closed by user after submitting. Proceeding with logging.")
             
             db.add_application(
                 job_id=job_id,
@@ -1363,7 +1600,8 @@ class JobAppAgent:
             "taleo.net": "Taleo",
             "ashbyhq.com": "Ashby",
             "jobvite.com": "Jobvite",
-            "workable.com": "Workable"
+            "workable.com": "Workable",
+            "bamboohr.com": "BambooHR"
         }
         for domain, name in ats_domains.items():
             if domain in url_lower:
@@ -1382,6 +1620,7 @@ class JobAppAgent:
             if "ashby" in html: return "Ashby", 0.8
             if "jobvite" in html: return "Jobvite", 0.8
             if "workable" in html: return "Workable", 0.8
+            if "bamboohr" in html: return "BambooHR", 0.8
         except Exception:
             pass
             
