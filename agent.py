@@ -485,7 +485,13 @@ class JobAppAgent:
 
     async def fill_text_field(self, modal, inp, value):
         try:
-            await inp.click()
+            page = inp.page
+            click_success = await self.safe_click(page, inp, timeout=3000, handle_overlays=True)
+            if not click_success:
+                try:
+                    await inp.click(timeout=1000)
+                except Exception:
+                    pass
             # Clear previous value
             await inp.fill("")
             # Type character by character with random human-like delays
@@ -1405,13 +1411,13 @@ class JobAppAgent:
                         match_yes = response == "yes" and (r_val == "Yes" or r_val == "yes" or "yes" in r_label_text)
                         match_no = response == "no" and (r_val == "No" or r_val == "no" or "no" in r_label_text)
                         if match_yes or match_no:
-                            await r.click()
+                            await self.safe_click(page, r)
                             radio_clicked = True
                             break
                     if not radio_clicked:
                         fallback = sec.locator(f"input[type='radio'][value='{response}'], input[type='radio'][id*='{response}'], label:has-text('{response.capitalize()}')").first
                         if await fallback.is_visible():
-                            await fallback.click()
+                            await self.safe_click(page, fallback)
 
         # 4. Handle Text Inputs
         inputs = modal.locator("input[type='text'], input[type='number'], textarea")
@@ -1569,10 +1575,7 @@ class JobAppAgent:
             chk = checkboxes.nth(i)
             if not await chk.is_checked():
                 try:
-                    try:
-                        await chk.check(timeout=2000)
-                    except Exception:
-                        await chk.evaluate("el => el.click()")
+                    await self.safe_click(page, chk, timeout=2000)
                 except Exception as e:
                     logger.warning(f"Could not check checkbox: {e}")
 
