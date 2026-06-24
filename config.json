@@ -1,0 +1,25 @@
+{
+  "browser": {
+    "debugging_port": 9222,
+    "debugging_host": "127.0.0.1",
+    "timeout_ms": 30000,
+    "headless": false
+  },
+  "automation": {
+    "retry_count": 3,
+    "navigation_timeout_ms": 30000,
+    "modal_timeout_ms": 10000,
+    "element_wait_ms": 5000,
+    "typing_delay_ms": 50
+  },
+  "search": {
+    "time_range_seconds": 604800,
+    "max_jobs_per_role": 25,
+    "easy_apply_only": true
+  },
+  "logging": {
+    "level": "INFO",
+    "log_to_console": true,
+    "save_screenshots": true
+  }
+}

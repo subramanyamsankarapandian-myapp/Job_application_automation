@@ -1,0 +1,27 @@
+# Python virtual environment
+venv/
+__pycache__/
+*.pyc
+
+# Local Microsoft Edge profile data
+edge-profile/
+
+# Environment secrets
+.env
+.env.local
+.env.*
+
+# Logs and screenshots
+logs/
+screenshots/
+
+# Output directories and caches
+output/
+archive/
+applications.csv
+applications_backup.csv
+resume_data.json
+resume_text.txt
+resumes/
+screenshot.png
+C:\Users\ssank\.gemini\antigravity-ide\brain\901ac8ad-ce7a-48d0-a7f8-8a8d32df7747\
