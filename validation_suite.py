@@ -279,6 +279,10 @@ class MockLocator:
         return self
     def locator(self, selector):
         return self
+    async def count(self):
+        return 1 if self.visible else 0
+    def nth(self, idx):
+        return self
 
 class MockPage:
     def __init__(self):

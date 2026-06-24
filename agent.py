@@ -204,6 +204,27 @@ class JobAppAgent:
             for item in top_skills:
                 skills_list += f"<li>{item['skill']}: {item['count']} times</li>"
                 
+            companies_list = ""
+            for item in stats_data.get('companies', [])[:10]:
+                companies_list += f"<li>{item['company']}: {item['cnt']} times</li>"
+                
+            errors_list = []
+            if os.path.exists("logs/errors.log"):
+                try:
+                    with open("logs/errors.log", "r", encoding="utf-8") as f:
+                        errors_list = [line.strip() for line in f.readlines() if line.strip()][-10:]
+                except Exception:
+                    pass
+            
+            errors_html = ""
+            if errors_list:
+                errors_html = "<h2>Recent Failure/Error Logs</h2><ul class='errors-list'>"
+                for err in errors_list:
+                    errors_html += f"<li>{err}</li>"
+                errors_html += "</ul>"
+            else:
+                errors_html = "<h2>Recent Failure/Error Logs</h2><p style='color:#9ca3af;'>No error logs recorded.</p>"
+                
             html_content = f"""<!DOCTYPE html>
             <html lang="en">
             <head>
@@ -229,29 +250,56 @@ class JobAppAgent:
                         -webkit-text-fill-color: transparent;
                         margin-bottom: 30px;
                     }}
+                    h2 {{
+                        color: #a5b4fc;
+                        margin-top: 30px;
+                        border-bottom: 1px solid rgba(255,255,255,0.08);
+                        padding-bottom: 8px;
+                    }}
                     .grid {{
                         display: grid;
-                        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-                        gap: 20px;
-                        margin-bottom: 40px;
+                        grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+                        gap: 15px;
+                        margin-bottom: 30px;
                     }}
                     .card {{
                         background: rgba(22, 30, 49, 0.7);
                         border: 1px solid rgba(255, 255, 255, 0.08);
                         border-radius: 12px;
-                        padding: 20px;
+                        padding: 15px;
                         text-align: center;
                     }}
                     .card-val {{
-                        font-size: 2rem;
+                        font-size: 1.8rem;
                         font-weight: 700;
                         margin-bottom: 5px;
                     }}
                     .card-lbl {{
                         color: #9ca3af;
-                        font-size: 0.9rem;
+                        font-size: 0.8rem;
                         text-transform: uppercase;
                         letter-spacing: 1px;
+                    }}
+                    .two-col {{
+                        display: grid;
+                        grid-template-columns: 1fr 1fr;
+                        gap: 20px;
+                    }}
+                    ul {{
+                        padding-left: 20px;
+                        color: #d1d5db;
+                    }}
+                    li {{
+                        margin-bottom: 8px;
+                    }}
+                    .errors-list {{
+                        background: rgba(239, 68, 68, 0.05);
+                        border: 1px solid rgba(239, 68, 68, 0.15);
+                        border-radius: 8px;
+                        padding: 15px 15px 15px 35px;
+                        color: #fca5a5;
+                        font-family: monospace;
+                        font-size: 0.9rem;
                     }}
                     table {{
                         width: 100%;
@@ -285,11 +333,20 @@ class JobAppAgent:
             </head>
             <body>
                 <div class="container">
-                    <h1>Daily Metrics Report</h1>
+                    <h1>Daily Job Acquisition Metrics Report</h1>
+                    
                     <div class="grid">
                         <div class="card">
                             <div class="card-val">{stats_data['today']}</div>
                             <div class="card-lbl">Applied Today</div>
+                        </div>
+                        <div class="card">
+                            <div class="card-val">{stats_data['week']}</div>
+                            <div class="card-lbl">This Week</div>
+                        </div>
+                        <div class="card">
+                            <div class="card-val">{stats_data['month']}</div>
+                            <div class="card-lbl">This Month</div>
                         </div>
                         <div class="card">
                             <div class="card-val">{stats_data['success_count']}</div>
@@ -309,8 +366,37 @@ class JobAppAgent:
                         </div>
                     </div>
                     
-                    <h2>Top Matched Skills</h2>
-                    <ul>{skills_list}</ul>
+                    <div class="grid">
+                        <div class="card" style="border-left: 4px solid #10b981;">
+                            <div class="card-val">{stats_data.get('easy_count', 0)}</div>
+                            <div class="card-lbl">Easy Apply Count</div>
+                        </div>
+                        <div class="card" style="border-left: 4px solid #818cf8;">
+                            <div class="card-val">{stats_data.get('external_count', 0)}</div>
+                            <div class="card-lbl">External Apply Count</div>
+                        </div>
+                        <div class="card" style="border-left: 4px solid #f59e0b;">
+                            <div class="card-val">{stats_data.get('pending_count', 0)}</div>
+                            <div class="card-lbl">Manual Review Queue</div>
+                        </div>
+                        <div class="card" style="border-left: 4px solid #9ca3af;">
+                            <div class="card-val">{stats_data.get('duplicate_count', 0)}</div>
+                            <div class="card-lbl">Duplicates Skipped</div>
+                        </div>
+                    </div>
+                    
+                    <div class="two-col">
+                        <div>
+                            <h2>Top Matched Skills</h2>
+                            <ul>{skills_list if skills_list else "<li>No skills data.</li>"}</ul>
+                        </div>
+                        <div>
+                            <h2>Top Target Companies</h2>
+                            <ul>{companies_list if companies_list else "<li>No company data.</li>"}</ul>
+                        </div>
+                    </div>
+                    
+                    {errors_html}
                     
                     <h2>Recent Attempt Details</h2>
                     <table>
@@ -325,7 +411,7 @@ class JobAppAgent:
                             </tr>
                         </thead>
                         <tbody>
-                            {recent_rows}
+                            {recent_rows if recent_rows else "<tr><td colspan='6'>No application attempts found.</td></tr>"}
                         </tbody>
                     </table>
                 </div>
@@ -414,28 +500,30 @@ class JobAppAgent:
                         logger.info("Discard confirmation closed successfully.")
                         return True
 
-            # 2. Check for generic warning alert modals / notification panels
-            alert_modal = page.locator("[role='alertdialog'], .artdeco-modal, [class*='dialog-container']").first
-            if await alert_modal.is_visible():
-                alert_text = await alert_modal.inner_text()
-                alert_text_lower = alert_text.lower()
+            # 2. Check for generic warning alert modals / notification panels (iterating all to handle layered overlays)
+            all_modals = page.locator("[role='alertdialog'], .artdeco-modal, [class*='dialog-container']")
+            count = await all_modals.count()
+            for idx in range(count):
+                modal_el = all_modals.nth(idx)
+                if not await modal_el.is_visible():
+                    continue
                 
                 # Check if it is the main Easy Apply modal (we should not close it)
                 is_easy_apply_main = False
                 try:
-                    modal_class = await alert_modal.get_attribute("class") or ""
-                    id_attr = await alert_modal.get_attribute("id") or ""
+                    modal_class = await modal_el.get_attribute("class") or ""
+                    id_attr = await modal_el.get_attribute("id") or ""
                     if "easy-apply" in modal_class.lower() or "easy-apply" in id_attr.lower() or "easyapply" in modal_class.lower():
                         is_easy_apply_main = True
                     else:
-                        is_easy_apply_main = await alert_modal.evaluate("el => el.classList.contains('jobs-easy-apply-modal') || el.querySelector('.jobs-easy-apply-modal') !== null || el.closest('.jobs-easy-apply-modal') !== null")
+                        is_easy_apply_main = await modal_el.evaluate("el => el.classList.contains('jobs-easy-apply-modal') || el.querySelector('.jobs-easy-apply-modal') !== null || el.closest('.jobs-easy-apply-modal') !== null")
                 except Exception:
                     pass
                 
                 if not is_easy_apply_main:
-                    close_btn = alert_modal.locator("button[aria-label*='Dismiss'], button[aria-label*='Close'], button[class*='close'], .artdeco-modal__dismiss").first
+                    close_btn = modal_el.locator("button[aria-label*='Dismiss'], button[aria-label*='Close'], button[class*='close'], .artdeco-modal__dismiss").first
                     if await close_btn.is_visible():
-                        logger.info("Overlay Interceptor: Alert / notification popup detected. Dismissing...")
+                        logger.info("Overlay Interceptor: Secondary alert / notification popup detected. Dismissing...")
                         await close_btn.click()
                         await page.wait_for_timeout(1000)
                         return True
