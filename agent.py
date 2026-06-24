@@ -461,7 +461,7 @@ class JobAppAgent:
                     continue
                     
                 # 3. Scroll into view to mimic human
-                await locator.scroll_into_view_if_needed()
+                await locator.scroll_into_view_if_needed(timeout=3000)
                 
                 # 4. Standard click
                 await locator.click(timeout=timeout)
@@ -972,7 +972,7 @@ class JobAppAgent:
         modal = None
         for attempt in range(1, 4):
             try:
-                await apply_btn.scroll_into_view_if_needed()
+                await apply_btn.scroll_into_view_if_needed(timeout=3000)
                 await self.safe_click(page, apply_btn)
                 await asyncio.sleep(2.5)
                 modal = page.locator(".jobs-easy-apply-modal, [class*='easy-apply-modal']").first
