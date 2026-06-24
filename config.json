@@ -14,8 +14,8 @@
   },
   "search": {
     "time_range_seconds": 604800,
-    "max_jobs_per_role": 25,
-    "easy_apply_only": true
+    "max_jobs_per_role": 5,
+    "easy_apply_only": false
   },
   "logging": {
     "level": "INFO",

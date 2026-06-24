@@ -4,8 +4,29 @@ import re
 import logging
 import question_engine
 import winsound
+import datetime
 
 logger = logging.getLogger("platform.ats")
+
+async def capture_snapshot(page, name):
+    try:
+        os.makedirs("screenshots/real_world", exist_ok=True)
+        os.makedirs("html_snapshots", exist_ok=True)
+        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:19]
+        
+        # Take screenshot
+        screenshot_path = f"screenshots/real_world/{timestamp}_{name}.png"
+        await page.screenshot(path=screenshot_path)
+        
+        # Save HTML
+        html_path = f"html_snapshots/{timestamp}_{name}.html"
+        html_content = await page.content()
+        with open(html_path, "w", encoding="utf-8") as f:
+            f.write(html_content)
+            
+        logger.info(f"Captured real-world step: {name} (saved to {screenshot_path} and {html_path})")
+    except Exception as e:
+        logger.warning(f"Failed to capture real-world snapshot for {name}: {e}")
 
 def play_alert():
     try:
@@ -63,6 +84,18 @@ async def handle_captcha_pause(page):
     return False
 
 async def fill_inputs(page, profile, resume_path, cover_letter_path):
+    if not isinstance(profile, dict):
+        profile = {}
+    if "personal_info" not in profile:
+        import json
+        if os.path.exists("input/resume_data.json"):
+            try:
+                with open("input/resume_data.json", "r", encoding="utf-8") as f:
+                    resume_data = json.load(f)
+                    profile["personal_info"] = resume_data["personal_info"]
+            except Exception:
+                pass
+    await capture_snapshot(page, "before_fill")
     # 1. Upload Resume
     try:
         resume_inputs = page.locator("input[type='file'][name*='resume'], input[type='file'][id*='resume'], input[type='file'][accept*='pdf'], input[type='file'][data-automation-id*='resume'], input[type='file'][data-automation-id*='fileUploadInput']").all()
@@ -194,6 +227,7 @@ async def fill_inputs(page, profile, resume_path, cover_letter_path):
                 logger.info("Centralized Filler: Toggled consent checkbox.")
             except Exception:
                 pass
+    await capture_snapshot(page, "after_fill")
 
 async def navigate_step(page):
     nav_selectors = [
@@ -205,8 +239,10 @@ async def navigate_step(page):
         btn = page.locator(sel).first
         if await btn.is_visible() and await btn.is_enabled():
             logger.info(f"Centralized Filler: Clicking step navigation button: '{sel}'")
+            await capture_snapshot(page, "before_next")
             await btn.click()
             await asyncio.sleep(3)
+            await capture_snapshot(page, "after_next")
             return True
     return False
 
@@ -219,8 +255,10 @@ async def click_submit(page):
         btn = page.locator(sel).first
         if await btn.is_visible() and await btn.is_enabled():
             logger.info(f"Centralized Filler: Clicking final submission button: '{sel}'")
+            await capture_snapshot(page, "before_submit")
             await btn.click()
             await asyncio.sleep(4)
+            await capture_snapshot(page, "after_submit")
             return True
     return False
 

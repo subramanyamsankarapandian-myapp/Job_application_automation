@@ -97,6 +97,11 @@ class JobAppAgent:
                 
         self.resume_data = self.load_json_file(resume_data_path)
         
+        # Merge personal_info from resume_data into self.profile if not present
+        if self.resume_data and "personal_info" in self.resume_data:
+            if "personal_info" not in self.profile:
+                self.profile["personal_info"] = self.resume_data["personal_info"]
+        
         # Calculate dynamic experience
         if self.resume_data and "experience" in self.resume_data:
             self.exp_years, self.exp_months, self.exp_years_down = resume_parser.calculate_experience_duration(self.resume_data["experience"])
@@ -445,6 +450,17 @@ class JobAppAgent:
                 
             await page.screenshot(path=screenshot_path)
             logger.info(f"Captured screenshot: {screenshot_path}")
+            
+            # Save corresponding HTML snapshot
+            try:
+                html_path = screenshot_path.replace(".png", ".html")
+                html_content = await page.content()
+                with open(html_path, "w", encoding="utf-8") as f:
+                    f.write(html_content)
+                logger.info(f"Captured HTML snapshot: {html_path}")
+            except Exception as html_err:
+                logger.warning(f"Failed to capture HTML snapshot: {html_err}")
+                
             return screenshot_path
         except Exception as e:
             logger.warning(f"Failed to capture safe screenshot: {e}")
@@ -969,12 +985,34 @@ class JobAppAgent:
         logger.info(f"Connecting to Edge over CDP ({self.config['browser']['debugging_host']}:{self.config['browser']['debugging_port']})...")
         
         self.playwright = await async_playwright().start()
+        self.edge_process = None
         try:
             self.browser = await self.playwright.chromium.connect_over_cdp(f"http://{self.config['browser']['debugging_host']}:{self.config['browser']['debugging_port']}")
         except Exception as e:
-            logger.error(f"Could not connect to Edge on debugging port. Make sure launch_edge.py was run. Error: {e}")
-            await self.playwright.stop()
-            return
+            logger.warning(f"Could not connect to Edge CDP: {e}. Attempting self-healing headless launch...")
+            try:
+                edge_path = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+                import subprocess
+                subprocess.run(["taskkill", "/F", "/IM", "msedge.exe"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                await asyncio.sleep(1)
+                
+                self.edge_process = subprocess.Popen([
+                    edge_path,
+                    "--headless=new",
+                    "--disable-gpu",
+                    "--no-sandbox",
+                    "--remote-debugging-port=9222",
+                    "--user-data-dir=f:\\jobs automation\\edge-profile"
+                ])
+                logger.info(f"Self-healed Edge process spawned with PID {self.edge_process.pid}. Waiting for port 9222...")
+                await asyncio.sleep(3)
+                
+                self.browser = await self.playwright.chromium.connect_over_cdp(f"http://{self.config['browser']['debugging_host']}:{self.config['browser']['debugging_port']}")
+                logger.info("Successfully connected to self-healed Edge CDP!")
+            except Exception as self_heal_err:
+                logger.error(f"Self-healing launch failed: {self_heal_err}")
+                await self.playwright.stop()
+                return
             
         context = self.browser.contexts[0]
         page = context.pages[0] if len(context.pages) > 0 else await context.new_page()
@@ -994,6 +1032,12 @@ class JobAppAgent:
             self.generate_daily_html_report()
             try:
                 await self.browser.close()
+            except Exception:
+                pass
+            try:
+                if self.edge_process:
+                    logger.info("Terminating self-healed Edge process...")
+                    self.edge_process.terminate()
             except Exception:
                 pass
             await self.playwright.stop()

@@ -1,0 +1,51 @@
+2026-06-24 18:03:46.456: [INFO] OnDoneLoading sync enabled: 0
+2026-06-24 18:03:46.459: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 0
+2026-06-24 18:03:47.276: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 0
+2026-06-24 18:03:47.278: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 3
+2026-06-24 18:03:47.279: [INFO] Primary account changed.
+2026-06-24 18:03:47.279: [INFO] OnPrimaryAccountChanged PrimaryAccountChangeEvent::Type::kSet
+2026-06-24 18:03:47.282: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 3
+2026-06-24 18:03:47.300: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 3
+2026-06-24 18:04:00.185: [INFO] OnDoneLoading sync enabled: 0
+2026-06-24 18:04:00.201: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 3
+2026-06-24 18:04:00.211: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 3
+2026-06-24 18:04:00.628: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 3
+2026-06-24 18:04:00.629: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 3
+2026-06-24 18:04:00.630: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 3
+2026-06-24 18:04:00.641: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 3
+2026-06-24 18:04:00.641: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 3
+2026-06-24 18:04:00.642: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 3
+2026-06-24 18:04:00.642: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 5
+2026-06-24 18:04:00.643: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 5
+2026-06-24 18:04:01.722: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 5
+2026-06-24 18:04:01.724: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 5
+2026-06-24 18:04:02.584: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 5
+2026-06-24 18:04:02.584: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 6
+2026-06-24 18:04:03.228: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 6
+2026-06-24 18:04:03.229: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 6
+2026-06-24 18:04:03.230: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 6
+2026-06-24 18:04:03.231: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 6
+2026-06-24 18:04:20.639: [INFO] OnDoneLoading sync enabled: 0
+2026-06-24 18:04:20.654: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 3
+2026-06-24 18:04:20.669: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 3
+2026-06-24 18:04:22.375: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 3
+2026-06-24 18:04:22.376: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 3
+2026-06-24 18:04:22.377: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 3
+2026-06-24 18:04:22.380: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 3
+2026-06-24 18:04:22.381: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 3
+2026-06-24 18:04:22.381: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 3
+2026-06-24 18:04:22.382: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 5
+2026-06-24 18:04:22.383: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 5
+2026-06-24 18:04:23.386: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 5
+2026-06-24 18:04:23.390: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 5
+2026-06-24 18:04:23.936: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 5
+2026-06-24 18:04:23.937: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 6
+2026-06-24 18:04:24.252: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 6
+2026-06-24 18:04:24.252: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 6
+2026-06-24 18:04:24.253: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 6
+2026-06-24 18:04:24.253: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 6
+2026-06-24 18:04:25.676: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 6
+2026-06-24 18:04:25.677: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 6
+2026-06-24 18:04:25.887: [INFO] RecordSyncInitDuration has_sync_been_enabled: 0 state: 6
+2026-06-24 18:07:51.887: [INFO] OnDoneLoading sync enabled: 0
+2026-06-24 18:07:55.886: [INFO] VisibilityChanged: 0
