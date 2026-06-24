@@ -420,10 +420,17 @@ class JobAppAgent:
                 alert_text = await alert_modal.inner_text()
                 alert_text_lower = alert_text.lower()
                 
-                # Check if it is a transient alert that is NOT the main Easy Apply modal
-                # The main Easy Apply modal typically contains "Easy Apply", "next", "review" or step titles.
-                # If it's a discard alert, or a small error dialog, we should close it.
-                is_easy_apply_main = "easy apply" in alert_text_lower and ("next" in alert_text_lower or "submit" in alert_text_lower or "review" in alert_text_lower)
+                # Check if it is the main Easy Apply modal (we should not close it)
+                is_easy_apply_main = False
+                try:
+                    modal_class = await alert_modal.get_attribute("class") or ""
+                    id_attr = await alert_modal.get_attribute("id") or ""
+                    if "easy-apply" in modal_class.lower() or "easy-apply" in id_attr.lower() or "easyapply" in modal_class.lower():
+                        is_easy_apply_main = True
+                    else:
+                        is_easy_apply_main = await alert_modal.evaluate("el => el.classList.contains('jobs-easy-apply-modal') || el.querySelector('.jobs-easy-apply-modal') !== null || el.closest('.jobs-easy-apply-modal') !== null")
+                except Exception:
+                    pass
                 
                 if not is_easy_apply_main:
                     close_btn = alert_modal.locator("button[aria-label*='Dismiss'], button[aria-label*='Close'], button[class*='close'], .artdeco-modal__dismiss").first
