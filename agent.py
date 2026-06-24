@@ -503,8 +503,28 @@ class JobAppAgent:
 
     async def check_security_challenge(self, page):
         try:
-            html = await page.content()
-            if "security challenge" in html.lower() or "quick security check" in html.lower() or "captcha" in html.lower():
+            url = page.url.lower()
+            title = (await page.title()).lower()
+            
+            # Check if we are on a checkpoint page
+            is_challenge_url = "checkpoint/challenge" in url or "/checkpoint/" in url
+            is_challenge_title = "security challenge" in title or "quick security check" in title or "verification" in title
+            
+            # Check if there is an active challenge element visible on the page
+            captcha_selectors = [
+                "iframe[src*='arkose']",
+                "iframe[src*='captcha']",
+                "#captcha-internal",
+                ".challenge-container",
+                "#arkose-iframe"
+            ]
+            has_visible_captcha = False
+            for sel in captcha_selectors:
+                if await page.locator(sel).first.is_visible():
+                    has_visible_captcha = True
+                    break
+                    
+            if is_challenge_url or is_challenge_title or has_visible_captcha:
                 print("\n" + "!"*60)
                 print("SECURITY CHALLENGE DETECTED (MFA/CAPTCHA/OTP).")
                 print("Please resolve the check in the Edge browser window manually...")
@@ -514,8 +534,17 @@ class JobAppAgent:
                 # Dynamic wait loop until security check completes
                 for _ in range(300):
                     await asyncio.sleep(2)
-                    current_html = await page.content()
-                    if "security challenge" not in current_html.lower() and "captcha" not in current_html.lower():
+                    url_now = page.url.lower()
+                    title_now = (await page.title()).lower()
+                    
+                    # Check captcha visibility again
+                    still_captcha = False
+                    for sel in captcha_selectors:
+                        if await page.locator(sel).first.is_visible():
+                            still_captcha = True
+                            break
+                            
+                    if "checkpoint/challenge" not in url_now and "/checkpoint/" not in url_now and "security challenge" not in title_now and "quick security check" not in title_now and not still_captcha:
                         logger.info("Security challenge resolved. Resuming...")
                         return
                 raise LinkedInError("Security challenge timeout.")
