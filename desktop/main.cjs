@@ -8,7 +8,7 @@ function createWindow() {
   const win = new BrowserWindow({
     width: 1300,
     height: 850,
-    icon: path.join(__dirname, '..', 'assets', 'icons', 'icon.png'),
+    icon: path.join(__dirname, '..', 'assets', 'icons', 'icon.ico'),
     webPreferences: {
       nodeIntegration: true,
       contextIsolation: false
@@ -29,18 +29,32 @@ function createWindow() {
 app.whenReady().then(() => {
   // Spawn Python backend process
   const rootDir = path.join(__dirname, '..');
-  // Attempt to use virtual environment python if it exists, fallback to standard python
-  const venvPython = process.platform === 'win32' 
-    ? path.join(rootDir, 'venv', 'Scripts', 'python.exe')
-    : path.join(rootDir, 'venv', 'bin', 'python');
-    
-  const pythonBin = require('fs').existsSync(venvPython) ? venvPython : 'python';
+  const isDev = process.env.NODE_ENV === 'development';
   
-  console.log(`Spawning Python backend from: ${pythonBin}`);
-  pythonProcess = spawn(pythonBin, [path.join(rootDir, 'desktop', 'dashboard.py')], {
-    cwd: rootDir,
-    stdio: 'inherit'
-  });
+  if (isDev) {
+    const venvPython = process.platform === 'win32' 
+      ? path.join(rootDir, 'venv', 'Scripts', 'python.exe')
+      : path.join(rootDir, 'venv', 'bin', 'python');
+      
+    const pythonBin = require('fs').existsSync(venvPython) ? venvPython : 'python';
+    console.log(`Spawning Python backend dev script from: ${pythonBin}`);
+    pythonProcess = spawn(pythonBin, [path.join(rootDir, 'desktop', 'dashboard.py')], {
+      cwd: rootDir,
+      stdio: 'inherit'
+    });
+  } else {
+    // Production mode spawns the compiled binary directly
+    const exePath = path.join(__dirname, 'dashboard', 'dashboard.exe');
+    if (require('fs').existsSync(exePath)) {
+      console.log(`Spawning compiled Python binary from: ${exePath}`);
+      pythonProcess = spawn(exePath, [], {
+        cwd: rootDir,
+        stdio: 'inherit'
+      });
+    } else {
+      console.error(`Compiled Python binary not found at: ${exePath}`);
+    }
+  }
 
   createWindow();
 

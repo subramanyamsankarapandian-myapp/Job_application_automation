@@ -31,9 +31,21 @@ def build_production_distribution():
     print("\nStep 1: Compiling React + Tailwind assets via Vite...")
     run_command("npm run build", cwd=react_dir)
     
+    # 2.1 Compile Python binary using PyInstaller
+    print("\nStep 1.1: Compiling self-contained Python backend binary...")
+    pyinstaller_bin = os.path.join(root_dir, "venv", "Scripts", "pyinstaller.exe")
+    if not os.path.exists(pyinstaller_bin):
+        pyinstaller_bin = "pyinstaller"
+        
+    run_command(f'"{pyinstaller_bin}" --onedir --clean --noconfirm --name dashboard --paths "{os.path.join(root_dir, "database")}" --paths "{os.path.join(root_dir, "shared")}" --paths "{os.path.join(root_dir, "engine")}" --paths "{os.path.join(root_dir, "desktop")}" --paths "{root_dir}" --distpath "{os.path.join(react_dir, "dist")}" "{os.path.join(react_dir, "dashboard.py")}"', cwd=root_dir)
+    
     # 3. Copy built artifacts to dist-release
     print("\nStep 2: Copying compiled static web assets to distribution folder...")
-    shutil.copytree(os.path.join(react_dir, "dist"), os.path.join(dist_dir, "frontend"))
+    shutil.copytree(os.path.join(react_dir, "dist"), os.path.join(dist_dir, "frontend"), ignore=shutil.ignore_patterns("dashboard"))
+    
+    # 3.1 Copy PyInstaller binary folder to release folder
+    print("Copying compiled Python binary to distribution folder...")
+    shutil.copytree(os.path.join(react_dir, "dist", "dashboard"), os.path.join(dist_dir, "dashboard"))
     
     # 4. Copy Electron main wrappers
     shutil.copy(os.path.join(react_dir, "main.cjs"), dist_dir)
