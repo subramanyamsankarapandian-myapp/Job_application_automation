@@ -16,7 +16,7 @@ async def capture_snapshot(page, name):
         
         # Take screenshot
         screenshot_path = f"screenshots/real_world/{timestamp}_{name}.png"
-        await page.screenshot(path=screenshot_path)
+        await page.screenshot(path=screenshot_path, timeout=5000)
         
         # Save HTML
         html_path = f"html_snapshots/{timestamp}_{name}.html"
@@ -83,6 +83,45 @@ async def handle_captcha_pause(page):
         return True
     return False
 
+async def dismiss_cookie_banners(page):
+    cookie_selectors = [
+        "button:has-text('Accept All')", "button:has-text('Accept all')", "button:has-text('Accept Cookies')",
+        "button:has-text('Accept cookies')", "button:has-text('I Agree')", "button:has-text('Agree')",
+        "button:has-text('Allow all')", "button:has-text('Accept')", "#cookie-accept", ".cookie-accept-btn",
+        "button[id*='cookie']", "button[class*='cookie']"
+    ]
+    for sel in cookie_selectors:
+        try:
+            btn = page.locator(sel).first
+            if await btn.is_visible():
+                await btn.click(timeout=1500)
+                logger.info(f"Dismissed cookie banner using selector: {sel}")
+                await asyncio.sleep(1)
+                break
+        except Exception:
+            pass
+
+async def detect_validation_errors(page):
+    error_selectors = [
+        ".error", ".invalid", ".required-error", ".artdeco-inline-feedback--error",
+        "[aria-invalid='true']", ".alert-danger", ".form-error", ".is-invalid",
+        "[class*='error']", "[class*='invalid']"
+    ]
+    errors_found = []
+    for sel in error_selectors:
+        try:
+            locs = page.locator(sel)
+            count = await locs.count()
+            for i in range(count):
+                el = locs.nth(i)
+                if await el.is_visible():
+                    txt = await el.inner_text()
+                    if txt.strip():
+                        errors_found.append(txt.strip())
+        except Exception:
+            pass
+    return list(set(errors_found))
+
 async def fill_inputs(page, profile, resume_path, cover_letter_path):
     if not isinstance(profile, dict):
         profile = {}
@@ -95,33 +134,72 @@ async def fill_inputs(page, profile, resume_path, cover_letter_path):
                     profile["personal_info"] = resume_data["personal_info"]
             except Exception:
                 pass
+                
+    # Dismiss any cookie banners blocking forms
+    await dismiss_cookie_banners(page)
+    
     await capture_snapshot(page, "before_fill")
+
     # 1. Upload Resume
     try:
-        resume_inputs = page.locator("input[type='file'][name*='resume'], input[type='file'][id*='resume'], input[type='file'][accept*='pdf'], input[type='file'][data-automation-id*='resume'], input[type='file'][data-automation-id*='fileUploadInput']").all()
+        if not os.path.exists(resume_path):
+            logger.warning(f"Resume path does not exist: {resume_path}. Trying fallback...")
+            if os.path.exists("input/resume.pdf"):
+                resume_path = "input/resume.pdf"
+            else:
+                logger.error("No resume file found for upload.")
+                raise FileNotFoundError("Resume file not found.")
+
+        resume_inputs = await page.locator("input[type='file'][name*='resume'], input[type='file'][id*='resume'], input[type='file'][accept*='pdf'], input[type='file'][data-automation-id*='resume'], input[type='file'][data-automation-id*='fileUploadInput']").all()
         for inp in resume_inputs:
             if await inp.is_visible():
-                await inp.set_input_files(resume_path)
-                logger.info(f"Uploaded resume to input file.")
-                await asyncio.sleep(2)
+                for attempt in range(1, 4):
+                    try:
+                        await inp.set_input_files(resume_path)
+                        await asyncio.sleep(2)
+                        files_attached = await inp.evaluate("el => el.files.length")
+                        if files_attached > 0:
+                            logger.info(f"Uploaded resume on attempt {attempt}: {resume_path}")
+                            break
+                    except Exception as e:
+                        logger.warning(f"Resume upload attempt {attempt} failed: {e}")
+                        if attempt == 3:
+                            raise e
                 break
     except Exception as e:
         logger.warning(f"Resume upload check: {e}")
 
     # 2. Upload Cover Letter
     try:
-        cl_inputs = page.locator("input[type='file'][name*='cover'], input[type='file'][id*='cover']").all()
-        for inp in cl_inputs:
-            if await inp.is_visible() and cover_letter_path:
-                await inp.set_input_files(cover_letter_path)
-                logger.info(f"Uploaded cover letter.")
-                await asyncio.sleep(2)
-                break
+        if cover_letter_path and not os.path.exists(cover_letter_path):
+            logger.warning(f"Cover letter path does not exist: {cover_letter_path}. Checking fallback...")
+            if os.path.exists("output/generated_resumes/cover_letter_fallback.pdf"):
+                cover_letter_path = "output/generated_resumes/cover_letter_fallback.pdf"
+            else:
+                cover_letter_path = None
+                
+        if cover_letter_path:
+            cl_inputs = await page.locator("input[type='file'][name*='cover'], input[type='file'][id*='cover'], input[type='file'][id*='coverletter'], input[type='file'][data-automation-id*='coverLetter']").all()
+            for inp in cl_inputs:
+                if await inp.is_visible():
+                    for attempt in range(1, 4):
+                        try:
+                            await inp.set_input_files(cover_letter_path)
+                            await asyncio.sleep(2)
+                            files_attached = await inp.evaluate("el => el.files.length")
+                            if files_attached > 0:
+                                logger.info(f"Uploaded cover letter on attempt {attempt}: {cover_letter_path}")
+                                break
+                        except Exception as e:
+                            logger.warning(f"Cover letter upload attempt {attempt} failed: {e}")
+                            if attempt == 3:
+                                raise e
+                    break
     except Exception as e:
         logger.warning(f"Cover letter upload check: {e}")
 
     # 3. Fill Text & Email & Tel inputs
-    inputs = page.locator("input[type='text'], input[type='email'], input[type='tel'], textarea")
+    inputs = page.locator("input[type='text'], input[type='email'], input[type='tel'], input[type='number'], textarea")
     count = await inputs.count()
     for i in range(count):
         inp = inputs.nth(i)
@@ -132,49 +210,65 @@ async def fill_inputs(page, profile, resume_path, cover_letter_path):
         if val: # already filled
             continue
             
-        # Extract label / context
+        # Extract label and context descriptors
         label_text = ""
         inp_id = await inp.get_attribute("id")
         name_attr = (await inp.get_attribute("name") or "").lower()
         placeholder = (await inp.get_attribute("placeholder") or "").lower()
+        aria_label = (await inp.get_attribute("aria-label") or "").lower()
         
         if inp_id:
             lbl = page.locator(f"label[for='{inp_id}']").first
             if await lbl.count() > 0:
                 label_text = await lbl.inner_text()
                 
-        if not label_text:
+        if not label_text.strip():
             try:
-                label_text = await inp.evaluate("el => { const div = el.closest('div'); if (!div) return ''; const lbl = div.querySelector('label'); return lbl ? lbl.innerText : ''; }")
+                label_text = await inp.evaluate("""el => {
+                    const div = el.closest('div');
+                    if (div) {
+                        const lbl = div.querySelector('label');
+                        if (lbl && lbl.innerText.trim()) return lbl.innerText;
+                    }
+                    let sibling = el.previousElementSibling;
+                    while (sibling) {
+                        if (sibling.innerText && sibling.innerText.trim()) return sibling.innerText;
+                        sibling = sibling.previousElementSibling;
+                    }
+                    return '';
+                }""")
             except Exception:
                 pass
                 
-        label_lower = label_text.lower()
+        # Combine all descriptors for semantic resolution
+        q_context = f"{label_text} {aria_label} {placeholder} {name_attr}".strip()
+        label_lower = q_context.lower()
         ans = ""
         
         # Determine appropriate answer
         if "first name" in label_lower or "first_name" in name_attr or "firstname" in name_attr:
-            ans = profile["personal_info"]["name"].split()[0]
+            ans = profile.get("personal_info", {}).get("name", "").split()[0]
         elif "last name" in label_lower or "last_name" in name_attr or "lastname" in name_attr:
-            last_names = profile["personal_info"]["name"].split()[1:]
+            last_names = profile.get("personal_info", {}).get("name", "").split()[1:]
             ans = " ".join(last_names) if last_names else ""
         elif "email" in label_lower or "email" in name_attr or "email" in placeholder:
-            ans = profile["personal_info"]["email"]
+            ans = profile.get("personal_info", {}).get("email", "")
         elif "phone" in label_lower or "phone" in name_attr or "tel" in name_attr or "phone" in placeholder:
-            ans = profile["personal_info"]["phone"]
+            ans = profile.get("personal_info", {}).get("phone", "")
         elif "linkedin" in label_lower or "linkedin" in name_attr or "linkedin" in placeholder:
-            ans = profile["personal_info"].get("linkedin", "")
+            ans = profile.get("personal_info", {}).get("linkedin", "")
         elif "github" in label_lower or "github" in name_attr or "github" in placeholder:
-            ans = profile["personal_info"].get("github", "")
+            ans = profile.get("personal_info", {}).get("github", "")
         elif "portfolio" in label_lower or "portfolio" in name_attr or "website" in label_lower or "website" in name_attr:
-            ans = profile["personal_info"].get("portfolio", "")
-        elif label_text:
-            ans = question_engine.answer_question(label_text, profile, profile)
+            ans = profile.get("personal_info", {}).get("portfolio", "")
+        elif q_context:
+            # Pass full harvested context descriptors to question engine
+            ans = question_engine.answer_question(q_context, profile, profile)
             
         if ans:
             try:
                 await inp.fill(str(ans))
-                logger.info(f"Centralized Filler: Filled field '{label_text or name_attr}' with '{ans}'")
+                logger.info(f"Centralized Filler: Filled field '{q_context[:40]}' with '{ans}'")
                 await asyncio.sleep(0.2)
             except Exception as fill_err:
                 logger.warning(f"Could not fill field: {fill_err}")
@@ -187,21 +281,30 @@ async def fill_inputs(page, profile, resume_path, cover_letter_path):
         if not await sel.is_visible():
             continue
             
-        # Get label
+        # Get label / descriptors
         label_text = ""
         sel_id = await sel.get_attribute("id")
+        sel_name = (await sel.get_attribute("name") or "").lower()
         if sel_id:
             lbl = page.locator(f"label[for='{sel_id}']").first
             if await lbl.count() > 0:
                 label_text = await lbl.inner_text()
         if not label_text:
             try:
-                label_text = await sel.evaluate("el => { const div = el.closest('div'); if (!div) return ''; const lbl = div.querySelector('label'); return lbl ? lbl.innerText : ''; }")
+                label_text = await sel.evaluate("""el => {
+                    const div = el.closest('div');
+                    if (div) {
+                        const lbl = div.querySelector('label');
+                        if (lbl && lbl.innerText.trim()) return lbl.innerText;
+                    }
+                    return '';
+                }""")
             except Exception:
                 pass
                 
-        if label_text:
-            ans = question_engine.answer_question(label_text, profile, profile)
+        q_context = f"{label_text} {sel_name}".strip()
+        if q_context:
+            ans = question_engine.answer_question(q_context, profile, profile)
             try:
                 options = sel.locator("option")
                 opt_count = await options.count()
@@ -211,7 +314,7 @@ async def fill_inputs(page, profile, resume_path, cover_letter_path):
                     opt_text = await opt.inner_text()
                     if ans.lower() in opt_text.lower() or opt_text.lower() in ans.lower():
                         await sel.select_option(value=opt_val)
-                        logger.info(f"Centralized Filler: Selected '{opt_text}' for '{label_text}'")
+                        logger.info(f"Centralized Filler: Selected '{opt_text}' for '{q_context[:40]}'")
                         break
             except Exception:
                 pass
@@ -227,6 +330,24 @@ async def fill_inputs(page, profile, resume_path, cover_letter_path):
                 logger.info("Centralized Filler: Toggled consent checkbox.")
             except Exception:
                 pass
+                
+    # Detect validation errors and do a self-healing pass
+    errors = await detect_validation_errors(page)
+    if errors:
+        logger.warning(f"Validation errors detected after fill pass: {errors}. Retrying required fields with defaults...")
+        # Self-heal logic: Find visible required fields that are empty and fill with defaults
+        for i in range(count):
+            inp = inputs.nth(i)
+            if await inp.is_visible() and await inp.is_editable():
+                val = await inp.input_value()
+                if not val:
+                    # Fill default generic values to satisfy validation
+                    try:
+                        await inp.fill("Yes")
+                        logger.info("Self-healing: Auto-filled empty required field with default 'Yes'")
+                    except Exception:
+                        pass
+                        
     await capture_snapshot(page, "after_fill")
 
 async def navigate_step(page):

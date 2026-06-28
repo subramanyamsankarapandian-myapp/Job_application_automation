@@ -10,7 +10,12 @@
     "navigation_timeout_ms": 30000,
     "modal_timeout_ms": 10000,
     "element_wait_ms": 5000,
-    "typing_delay_ms": 50
+    "typing_delay_ms": 50,
+    "max_daily_applications": 100,
+    "working_hours": {
+      "start": "09:00",
+      "end": "18:00"
+    }
   },
   "search": {
     "time_range_seconds": 604800,

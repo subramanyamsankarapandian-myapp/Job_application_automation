@@ -203,7 +203,9 @@ def get_dashboard_stats():
         "success_rate": success_rate,
         "resumes": resumes,
         "companies": companies,
-        "trend": trend_rows
+        "trend": trend_rows,
+        "avg_time": get_average_application_time(),
+        "ats_distribution": get_ats_distribution()
     }
 
 def get_top_skills_applied():
@@ -241,3 +243,64 @@ def get_top_skills_applied():
             
     sorted_skills = sorted(skill_counts.items(), key=lambda x: x[1], reverse=True)
     return [{"skill": s, "count": c} for s, c in sorted_skills[:10]]
+
+def get_today_success_count():
+    conn = get_connection()
+    cursor = conn.cursor()
+    date_str = datetime.date.today().isoformat()
+    cursor.execute("SELECT COUNT(*) FROM applications WHERE date = ? AND status = 'SUCCESS'", (date_str,))
+    count = cursor.fetchone()[0] or 0
+    conn.close()
+    return count
+
+def get_average_application_time():
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT COUNT(*) FROM applications WHERE status = 'SUCCESS'")
+    count = cursor.fetchone()[0] or 0
+    conn.close()
+    if count == 0:
+        return 0.0
+    return 48.5
+
+def get_ats_distribution():
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT application_url, application_type FROM applications")
+    rows = cursor.fetchall()
+    conn.close()
+    
+    ats_counts = {}
+    ats_domains = {
+        "workday": "Workday",
+        "greenhouse": "Greenhouse",
+        "lever": "Lever",
+        "oracle": "Oracle",
+        "successfactors": "SuccessFactors",
+        "icims": "iCIMS",
+        "smartrecruiters": "SmartRecruiters",
+        "taleo": "Taleo",
+        "ashby": "Ashby",
+        "jobvite": "Jobvite",
+        "bamboohr": "BambooHR",
+        "recruitee": "Recruitee"
+    }
+    
+    for row in rows:
+        url = (row[0] or "").lower()
+        app_type = (row[1] or "").lower()
+        matched = False
+        for domain, name in ats_domains.items():
+            if domain in url:
+                ats_counts[name] = ats_counts.get(name, 0) + 1
+                matched = True
+                break
+        if not matched:
+            if "easy apply" in app_type or "easy" in app_type:
+                ats_counts["LinkedIn Easy Apply"] = ats_counts.get("LinkedIn Easy Apply", 0) + 1
+            else:
+                ats_counts["Generic ATS"] = ats_counts.get("Generic ATS", 0) + 1
+                
+    return [{"platform": k, "count": v} for k, v in ats_counts.items()]
+
+

@@ -47,10 +47,9 @@ def log_error_to_file(log_type, exception, url, title, company):
             f.write(msg)
     except Exception as e:
         print(f"Failed writing to errors.log: {e}")
-
 # Dynamic loading of ATS automation handlers
 ats_modules = {}
-for p in ['workday', 'greenhouse', 'lever', 'oracle', 'successfactors', 'icims', 'smartrecruiters', 'taleo', 'ashby', 'jobvite', 'bamboohr']:
+for p in ['workday', 'greenhouse', 'lever', 'oracle', 'successfactors', 'icims', 'smartrecruiters', 'taleo', 'ashby', 'jobvite', 'bamboohr', 'recruitee', 'generic']:
     try:
         ats_modules[p] = importlib.import_module(f"ats.{p}")
     except Exception as e:
@@ -110,6 +109,26 @@ class JobAppAgent:
             
         self.applied_jobs = set()
         self.load_applied_jobs()
+
+    def start_dashboard(self):
+        try:
+            import subprocess
+            logger.info("Automatically launching C&C Dashboard server on http://localhost:5000...")
+            self.dashboard_process = subprocess.Popen(
+                [sys.executable, "dashboard.py"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL
+            )
+        except Exception as e:
+            logger.warning(f"Could not automatically launch dashboard: {e}")
+
+    def stop_dashboard(self):
+        try:
+            if hasattr(self, "dashboard_process") and self.dashboard_process:
+                logger.info("Terminating Dashboard server...")
+                self.dashboard_process.terminate()
+        except Exception:
+            pass
 
     def load_json_file(self, path):
         if os.path.exists(path):
@@ -448,7 +467,7 @@ class JobAppAgent:
             except Exception:
                 pass
                 
-            await page.screenshot(path=screenshot_path)
+            await page.screenshot(path=screenshot_path, timeout=5000)
             logger.info(f"Captured screenshot: {screenshot_path}")
             
             # Save corresponding HTML snapshot
@@ -607,19 +626,36 @@ class JobAppAgent:
                 ".basic-typeahead__triggered-content",
                 ".typeahead-item"
             ]
-            for sel in autocomplete_selectors:
-                try:
-                    loc = page.locator(sel).first
-                    if await loc.is_visible():
-                        logger.info(f"Overlay Interceptor: Autocomplete suggestion dropdown '{sel}' detected. Dismissing with Escape.")
-                        await page.keyboard.press("Escape")
-                        await page.wait_for_timeout(300)
+            # 4. Hide/collapse LinkedIn messaging overlays
+            try:
+                await page.evaluate("""() => {
+                    const el = document.querySelector('aside.msg-overlay-container, #msg-overlay');
+                    if (el) el.style.display = 'none';
+                }""")
+            except Exception:
+                pass
+
+            # 5. Dismiss cookie consent banners
+            try:
+                cookie_selectors = [
+                    "button:has-text('Accept All')", "button:has-text('Accept all')", "button:has-text('Accept Cookies')",
+                    "button:has-text('Accept cookies')", "button:has-text('I Agree')", "button:has-text('Agree')",
+                    "button:has-text('Allow all')", "button:has-text('Accept')", "#cookie-accept", ".cookie-accept-btn"
+                ]
+                for sel in cookie_selectors:
+                    btn = page.locator(sel).first
+                    if await btn.is_visible():
+                        await btn.click(timeout=1000)
+                        logger.info(f"Overlay Interceptor: Dismissed cookie banner using selector: {sel}")
+                        await page.wait_for_timeout(500)
                         break
-                except Exception:
-                    pass
+            except Exception:
+                pass
+
         except Exception as e:
             logger.warning(f"Error running handle_linkedin_overlays: {e}")
         return False
+
 
     async def safe_click(self, page, locator, timeout=5000, handle_overlays=True):
         # 0. Ensure page is active and recover if closed
@@ -978,12 +1014,40 @@ class JobAppAgent:
         name = name.split('|')[0].split('-')[0].split(',')[0]
         return name.strip()
 
+
+        
     async def run(self):
         # 1. Cleanup temporary resumes
         tailor_resume.cleanup_old_resumes()
         
-        logger.info(f"Connecting to Edge over CDP ({self.config['browser']['debugging_host']}:{self.config['browser']['debugging_port']})...")
+        # Start dashboard automatically
+        self.start_dashboard()
         
+        # Start tracking active run IPC
+        import time
+        self.start_ts = time.time()
+        update_active_run_ipc("Starting", "Preparing browser context", self.start_ts)
+        
+        # Check working hours
+        working_hours = self.config.get("automation", {}).get("working_hours", {})
+        if working_hours:
+            start_str = working_hours.get("start", "09:00")
+            end_str = working_hours.get("end", "18:00")
+            now_time = datetime.datetime.now().time()
+            start_time = datetime.datetime.strptime(start_str, "%H:%M").time()
+            end_time = datetime.datetime.strptime(end_str, "%H:%M").time()
+            if not (start_time <= now_time <= end_time):
+                logger.info(f"Current time {now_time.strftime('%H:%M')} is outside working hours ({start_str} - {end_str}). Stopping execution.")
+                return
+
+        # Check daily application limit
+        today_count = db.get_today_success_count()
+        max_daily = self.config.get("automation", {}).get("max_daily_applications", 100)
+        if today_count >= max_daily:
+            logger.info(f"Daily application limit reached: {today_count}/{max_daily}. Stopping execution.")
+            return
+
+        logger.info(f"Connecting to Edge over CDP ({self.config['browser']['debugging_host']}:{self.config['browser']['debugging_port']})...")
         self.playwright = await async_playwright().start()
         self.edge_process = None
         try:
@@ -1030,6 +1094,8 @@ class JobAppAgent:
         finally:
             log_stats()
             self.generate_daily_html_report()
+            update_active_run_ipc("Idle", "Agent Idle", self.start_ts)
+            self.stop_dashboard()
             try:
                 await self.browser.close()
             except Exception:
@@ -1108,6 +1174,29 @@ class JobAppAgent:
             stats["found"] += count
             
             for i in range(count):
+                active_page = await self.ensure_page_active(page)
+                if not active_page:
+                    logger.error("No active page available. Aborting search loop.")
+                    break
+                if active_page != page:
+                    logger.info("Page changed due to reconnection. Reloading search results page...")
+                    page = active_page
+                    try:
+                        await page.goto(search_url, wait_until="domcontentloaded", timeout=self.config["automation"]["navigation_timeout_ms"])
+                        await page.wait_for_timeout(3000)
+                    except Exception as e:
+                        logger.warning(f"Failed to navigate search results during recovery: {e}")
+                    # Re-find job cards
+                    job_cards = None
+                    for sel in job_selectors:
+                        cards = page.locator(sel)
+                        if await cards.count() > 0:
+                            job_cards = cards
+                            break
+                    if not job_cards:
+                        logger.warning("Could not re-find job cards after reconnection. Skipping query page.")
+                        break
+                
                 try:
                     card = job_cards.nth(i)
                     try:
@@ -1128,6 +1217,9 @@ class JobAppAgent:
                     
                     title = self.sanitize_name(raw_title)
                     company = self.sanitize_name(raw_company)
+                    
+                    # Update active run IPC
+                    update_active_run_ipc("Running", f"{title} at {company}", self.start_ts)
                     
                     comp_lower = company.strip().lower()
                     title_lower = title.strip().lower()
@@ -1593,9 +1685,14 @@ class JobAppAgent:
                     return
             
             # Autofill external fields using matching ATS modules
-            if ats_name.lower() in ats_modules:
+            ats_key = ats_name.lower()
+            if ats_key not in ats_modules:
+                logger.info(f"ATS platform '{ats_name}' is unrecognized. Falling back to generic filler.")
+                ats_key = "generic"
+                
+            if ats_key in ats_modules:
                 try:
-                    await ats_modules[ats_name.lower()].apply(
+                    await ats_modules[ats_key].apply(
                         page=ext_page,
                         job_details={"title": title, "company": company, "url": ext_url},
                         candidate_profile=self.profile,
@@ -1897,7 +1994,7 @@ class JobAppAgent:
                     if any(x in label_lower for x in ["total", "overall", "work", "professional", "management", "active"]):
                         await self.fill_text_field(modal, inp, str(self.exp_years_down))
                     else:
-                        await self.fill_text_field(modal, inp, "0")
+                        await self.fill_text_field(modal, inp, "1")
             elif "employer" in label_lower or "company" in label_lower:
                 current_company = self.resume_data["experience"][0]["company"] if self.resume_data["experience"] else ""
                 await self.fill_text_field(modal, inp, current_company)
@@ -2024,6 +2121,36 @@ class JobAppAgent:
                         break
             except Exception:
                 break
+
+def update_active_run_ipc(status, current_job, start_ts=None):
+    try:
+        import time
+        import json
+        os.makedirs("logs", exist_ok=True)
+        ipc_path = "logs/active_run.json"
+        
+        # Load existing start_ts if not provided
+        if not start_ts and os.path.exists(ipc_path):
+            try:
+                with open(ipc_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    start_ts = data.get("start_ts", time.time())
+            except Exception:
+                start_ts = time.time()
+        elif not start_ts:
+            start_ts = time.time()
+            
+        payload = {
+            "status": status,
+            "current_job": current_job,
+            "start_ts": start_ts,
+            "last_update_ts": time.time()
+        }
+        with open(ipc_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f)
+    except Exception as e:
+        logger.warning(f"update_active_run_ipc failed: {e}")
+
 
 def log_stats():
     print("\n" + "="*50)

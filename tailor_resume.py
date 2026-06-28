@@ -334,6 +334,7 @@ def convert_docx_to_pdf(docx_path, pdf_path):
         import pythoncom
         pythoncom.CoInitialize()
         word = win32com.client.Dispatch("Word.Application")
+        word.DisplayAlerts = 0
         word.Visible = False
         doc = word.Documents.Open(os.path.abspath(docx_path))
         doc.SaveAs(os.path.abspath(pdf_path), FileFormat=17)
@@ -353,6 +354,12 @@ def convert_docx_to_pdf(docx_path, pdf_path):
                 word.Quit()
         except Exception:
             pass
+        try:
+            import pythoncom
+            pythoncom.CoUninitialize()
+        except Exception:
+            pass
+
 
 def generate_tailored_resume(resume_data, jd_text, company_name, role_name):
     # Ensure generated resumes output folder exists

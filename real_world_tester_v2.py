@@ -56,6 +56,12 @@ class RealWorldValidationAgentV2(JobAppAgent):
         # 1. Cleanup old resumes
         tailor_resume.cleanup_old_resumes()
         
+        import time
+        from agent import update_active_run_ipc
+        self.start_ts = time.time()
+        update_active_run_ipc("Starting", "Preparing browser context", self.start_ts)
+        self.start_dashboard()
+        
         print("\n" + "="*60)
         print("LAUNCHING REAL WORLD VALIDATION AUDIT AGENT V2")
         print("Target: 50+ applications across Easy Apply, Workday, Greenhouse, Lever, and SmartRecruiters")
@@ -199,6 +205,10 @@ class RealWorldValidationAgentV2(JobAppAgent):
                     
                     title = self.sanitize_name(raw_title)
                     company = self.sanitize_name(raw_company)
+                    
+                    # Update active run IPC
+                    from agent import update_active_run_ipc
+                    update_active_run_ipc("Running", f"{title} at {company}", self.start_ts)
                     
                     # Click job card
                     if await title_elem.count() > 0:
@@ -413,6 +423,11 @@ class RealWorldValidationAgentV2(JobAppAgent):
         print(f"Jobs Passed: {jobs_passed}")
         print(f"Jobs Failed: {jobs_failed}")
         print(f"Success Rate: {success_rate}%")
+        
+        # Mark active run Idle
+        from agent import update_active_run_ipc
+        update_active_run_ipc("Idle", "Agent Idle", self.start_ts)
+        self.stop_dashboard()
 
 if __name__ == "__main__":
     agent = RealWorldValidationAgentV2()
