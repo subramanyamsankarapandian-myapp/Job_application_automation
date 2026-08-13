@@ -1058,7 +1058,8 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
             print("Creating JobAppAgent")
             sys.stdout.flush()
             import shared.agent_state as agent_state
-            if agent_state.agent_status == "STOPPED":
+            agent_state.last_error = None
+            if agent_state.agent_status == "STOPPED" or agent_state.agent_status == "STOPPING":
                 agent_state.agent_status = "STARTING"
                 
                 import threading

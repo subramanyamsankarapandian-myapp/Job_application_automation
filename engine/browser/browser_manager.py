@@ -473,9 +473,10 @@ class BrowserManager:
 async def connect_browser(agent):
     """Legacy wrapper for browser connection."""
     logger.info("Creating BrowserManager...")
+    browser_cfg = agent.config.get('browser', {}) if hasattr(agent, 'config') and isinstance(agent.config, dict) else {}
     manager = BrowserManager(
-        host=agent.config['browser']['debugging_host'],
-        port=agent.config['browser']['debugging_port']
+        host=browser_cfg.get('debugging_host', '127.0.0.1'),
+        port=browser_cfg.get('debugging_port', 9222)
     )
     logger.info("BrowserManager created")
     if hasattr(agent, 'playwright') and agent.playwright:
@@ -490,9 +491,10 @@ async def connect_browser(agent):
 async def ensure_page_active(agent, page):
     """Legacy wrapper for page checks."""
     if not hasattr(agent, 'browser_manager') or not agent.browser_manager:
+        browser_cfg = agent.config.get('browser', {}) if hasattr(agent, 'config') and isinstance(agent.config, dict) else {}
         manager = BrowserManager(
-            host=agent.config['browser']['debugging_host'],
-            port=agent.config['browser']['debugging_port']
+            host=browser_cfg.get('debugging_host', '127.0.0.1'),
+            port=browser_cfg.get('debugging_port', 9222)
         )
         if hasattr(agent, 'playwright') and agent.playwright:
             manager.playwright = agent.playwright

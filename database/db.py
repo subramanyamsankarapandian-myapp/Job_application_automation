@@ -943,6 +943,8 @@ def save_profile(profile_dict, profile_name='default'):
     if sets:
         vals.append(profile_name)
         query = f"UPDATE user_profiles SET {', '.join(sets)} WHERE profile_name = ?"
+        cursor.execute(query, vals)
+        conn.commit()
     conn.close()
 
 

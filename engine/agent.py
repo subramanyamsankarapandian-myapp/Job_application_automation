@@ -1094,9 +1094,12 @@ class JobAppAgent:
         await self.check_security_challenge(page)
         await self.clear_overlays(page)
         
-        max_jobs = self.config["search"].get("max_jobs_per_role", 25)
-        easy_only = self.config["search"].get("easy_apply_only", True)
-        time_range = self.config["search"].get("time_range_seconds", 604800)
+        search_cfg = self.config.get("search", {})
+        auto_cfg = self.config.get("automation", {})
+        max_jobs = search_cfg.get("max_jobs_per_role", 25)
+        easy_only = search_cfg.get("easy_apply_only", True)
+        time_range = search_cfg.get("time_range_seconds", 604800)
+        nav_timeout = auto_cfg.get("navigation_timeout_ms", 30000)
         
         f_tpr = f"r{time_range}"
         start = 0
@@ -1112,7 +1115,7 @@ class JobAppAgent:
             for attempt in range(1, 4):
                 try:
                     logger.info(f"Navigating: {search_url} (Attempt {attempt}/3)")
-                    await self.browser_manager.safe_navigate(page, search_url, timeout_ms=self.config["automation"]["navigation_timeout_ms"])
+                    await self.browser_manager.safe_navigate(page, search_url, timeout_ms=nav_timeout)
                     print("Navigation complete")
                     print("Searching jobs")
                     sys.stdout.flush()
