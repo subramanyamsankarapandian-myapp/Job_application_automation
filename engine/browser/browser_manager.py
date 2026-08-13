@@ -248,10 +248,8 @@ class BrowserManager:
                 return True
             return False
         except Exception as e:
-            import traceback
-            traceback.print_exc()
-            logger.error(f"validate_session failed: {e}")
-            raise e
+            logger.warning(f"validate_session failed: {e}")
+            return False
 
     async def health_check(self):
         """Verifies if browser is running and connected."""

@@ -1,19 +1,9 @@
 # -*- mode: python ; coding: utf-8 -*-
 
 
-import os
-
-root_dir = SPECPATH
-
 a = Analysis(
-    [os.path.join(root_dir, 'desktop', 'dashboard.py')],
-    pathex=[
-        os.path.join(root_dir, 'database'),
-        os.path.join(root_dir, 'shared'),
-        os.path.join(root_dir, 'engine'),
-        os.path.join(root_dir, 'desktop'),
-        root_dir
-    ],
+    ['F:\\jobs automation\\desktop\\dashboard.py'],
+    pathex=['F:\\jobs automation\\database', 'F:\\jobs automation\\shared', 'F:\\jobs automation\\engine', 'F:\\jobs automation\\desktop', 'F:\\jobs automation'],
     binaries=[],
     datas=[],
     hiddenimports=['engine.ats.workday', 'engine.ats.greenhouse', 'engine.ats.lever', 'engine.ats.oracle', 'engine.ats.successfactors', 'engine.ats.icims', 'engine.ats.smartrecruiters', 'engine.ats.taleo', 'engine.ats.ashby', 'engine.ats.jobvite', 'engine.ats.bamboohr', 'engine.ats.recruitee', 'engine.ats.generic'],

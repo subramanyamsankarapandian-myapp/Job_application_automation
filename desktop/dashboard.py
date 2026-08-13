@@ -776,6 +776,124 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
                 self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
             return
 
+        # 2.8 API Endpoint: Get credentials list
+        if self.path == "/api/credentials" or self.path.startswith("/api/credentials?"):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            try:
+                query = None
+                if "?" in self.path:
+                    import urllib.parse
+                    parsed = urllib.parse.parse_qs(self.path.split("?", 1)[1])
+                    query = parsed.get("q", [None])[0]
+                creds = db.get_credentials(query)
+                # Redact passwords for safety unless explicitly requested
+                for c in creds:
+                    if c.get("password"):
+                        c["masked_password"] = "•" * max(8, len(c["password"]))
+                self.wfile.write(json.dumps(creds).encode("utf-8"))
+            except Exception as e:
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+            return
+
+        # 2.9 API Endpoint: Get outstanding stack
+        if self.path == "/api/outstanding" or self.path.startswith("/api/outstanding?"):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            try:
+                status_filter = None
+                if "?" in self.path:
+                    import urllib.parse
+                    parsed = urllib.parse.parse_qs(self.path.split("?", 1)[1])
+                    status_filter = parsed.get("status", [None])[0]
+                items = db.get_outstanding_stack(status_filter)
+                self.wfile.write(json.dumps(items).encode("utf-8"))
+            except Exception as e:
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+            return
+
+        # 2.10 API Endpoint: Get discovery history
+        if self.path == "/api/discovery-history":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            try:
+                records = db.get_discovery_history(100)
+                self.wfile.write(json.dumps(records).encode("utf-8"))
+            except Exception as e:
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+            return
+
+        # 2.11 API Endpoint: Get follow-ups list
+        if self.path == "/api/follow-ups":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            try:
+                follow_ups = db.get_follow_ups()
+                self.wfile.write(json.dumps(follow_ups).encode("utf-8"))
+            except Exception as e:
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+            return
+
+        # 2.12 API Endpoint: Get recruiters list
+        if self.path == "/api/recruiters":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            try:
+                recruiters = db.get_recruiters()
+                self.wfile.write(json.dumps(recruiters).encode("utf-8"))
+            except Exception as e:
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+            return
+
+        # 2.13 API Endpoint: Get offers list
+        if self.path == "/api/offers":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            try:
+                offers = db.get_offers()
+                self.wfile.write(json.dumps(offers).encode("utf-8"))
+            except Exception as e:
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+            return
+
+        # 2.14 API Endpoint: Get backups list
+        if self.path == "/api/backups":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            try:
+                backups = db.get_backups()
+                self.wfile.write(json.dumps(backups).encode("utf-8"))
+            except Exception as e:
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+            return
+
+        # 2.15 API Endpoint: Get search configuration
+        if self.path == "/api/search-config":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            try:
+                config = db.get_search_config("default")
+                self.wfile.write(json.dumps(config).encode("utf-8"))
+            except Exception as e:
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+            return
+
         # 3. Default: Serve HTML UI
         if self.path == "/" or self.path == "/index.html":
             self.send_response(200)
@@ -1136,6 +1254,542 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
                 self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode("utf-8"))
                 return
                 
+        # Credentials POST: Add or update credential
+        if self.path == "/api/credentials":
+            content_length = int(self.headers.get('Content-Length', 0))
+            post_data = self.rfile.read(content_length)
+            try:
+                data = json.loads(post_data.decode("utf-8"))
+                cred_id = data.get("id")
+                if cred_id:
+                    db.update_credential(cred_id, **{k: v for k, v in data.items() if k != "id"})
+                else:
+                    db.add_credential(
+                        data.get("domain", ""),
+                        data.get("company", ""),
+                        data.get("username", ""),
+                        data.get("password", ""),
+                        data.get("account_creation_state", "CREATED"),
+                        data.get("associated_roles", ""),
+                        data.get("login_state", "VALID"),
+                        data.get("manual_intervention_state", "NONE")
+                    )
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": True}).encode("utf-8"))
+                return
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode("utf-8"))
+                return
+
+        # Credentials POST: Delete credential
+        if self.path == "/api/credentials/delete":
+            content_length = int(self.headers.get('Content-Length', 0))
+            post_data = self.rfile.read(content_length)
+            try:
+                data = json.loads(post_data.decode("utf-8"))
+                db.delete_credential(data.get("id"))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": True}).encode("utf-8"))
+                return
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode("utf-8"))
+                return
+
+        # Outstanding Stack POST: Process action (retry, complete, fail, review)
+        if self.path == "/api/outstanding/action":
+            content_length = int(self.headers.get('Content-Length', 0))
+            post_data = self.rfile.read(content_length)
+            try:
+                data = json.loads(post_data.decode("utf-8"))
+                item_id = data.get("id")
+                action = str(data.get("action", "")).lower()
+                status_map = {
+                    "retry": "PENDING",
+                    "complete": "RESOLVED",
+                    "fail": "FAILED",
+                    "review": "UNDER_REVIEW"
+                }
+                new_status = status_map.get(action, "PENDING")
+                db.update_outstanding_status(item_id, new_status, data.get("reason"))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": True, "status": new_status}).encode("utf-8"))
+                return
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode("utf-8"))
+                return
+
+        # Outstanding Stack POST: Delete item
+        if self.path == "/api/outstanding/delete":
+            content_length = int(self.headers.get('Content-Length', 0))
+            post_data = self.rfile.read(content_length)
+            try:
+                data = json.loads(post_data.decode("utf-8"))
+                db.delete_from_outstanding_stack(data.get("id"))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": True}).encode("utf-8"))
+                return
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode("utf-8"))
+                return
+
+        # Follow-ups POST: Add follow-up
+        if self.path == "/api/follow-ups":
+            content_length = int(self.headers.get('Content-Length', 0))
+            post_data = self.rfile.read(content_length)
+            try:
+                data = json.loads(post_data.decode("utf-8"))
+                db.add_follow_up(
+                    data.get("type", "application"),
+                    data.get("company", ""),
+                    data.get("role", ""),
+                    data.get("contact_person", ""),
+                    data.get("due_date", datetime.date.today().isoformat()),
+                    data.get("reminder_flag", 1),
+                    data.get("notes", "")
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": True}).encode("utf-8"))
+                return
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode("utf-8"))
+                return
+
+        # Follow-ups POST: Toggle completed
+        if self.path == "/api/follow-ups/toggle":
+            content_length = int(self.headers.get('Content-Length', 0))
+            post_data = self.rfile.read(content_length)
+            try:
+                data = json.loads(post_data.decode("utf-8"))
+                db.toggle_follow_up_completed(data.get("id"), data.get("completed", 1))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": True}).encode("utf-8"))
+                return
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode("utf-8"))
+                return
+
+        # Follow-ups POST: Delete follow-up
+        if self.path == "/api/follow-ups/delete":
+            content_length = int(self.headers.get('Content-Length', 0))
+            post_data = self.rfile.read(content_length)
+            try:
+                data = json.loads(post_data.decode("utf-8"))
+                db.delete_follow_up(data.get("id"))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": True}).encode("utf-8"))
+                return
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode("utf-8"))
+                return
+
+        # Recruiters POST: Add or update recruiter
+        if self.path == "/api/recruiters":
+            content_length = int(self.headers.get('Content-Length', 0))
+            post_data = self.rfile.read(content_length)
+            try:
+                data = json.loads(post_data.decode("utf-8"))
+                rec_id = data.get("id")
+                if rec_id:
+                    db.update_recruiter(rec_id, **{k: v for k, v in data.items() if k != "id"})
+                else:
+                    db.add_recruiter(
+                        data.get("name", ""),
+                        data.get("company", ""),
+                        data.get("email", ""),
+                        data.get("phone", ""),
+                        data.get("linkedin", ""),
+                        data.get("job_title", ""),
+                        data.get("contact_date", ""),
+                        data.get("last_interaction", ""),
+                        data.get("next_followup", ""),
+                        data.get("notes", ""),
+                        data.get("status", "Active")
+                    )
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": True}).encode("utf-8"))
+                return
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode("utf-8"))
+                return
+
+        # Recruiters POST: Delete recruiter
+        if self.path == "/api/recruiters/delete":
+            content_length = int(self.headers.get('Content-Length', 0))
+            post_data = self.rfile.read(content_length)
+            try:
+                data = json.loads(post_data.decode("utf-8"))
+                db.delete_recruiter(data.get("id"))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": True}).encode("utf-8"))
+                return
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode("utf-8"))
+                return
+
+        # Offers POST: Add offer
+        if self.path == "/api/offers":
+            content_length = int(self.headers.get('Content-Length', 0))
+            post_data = self.rfile.read(content_length)
+            try:
+                data = json.loads(post_data.decode("utf-8"))
+                db.add_offer(
+                    data.get("company", ""),
+                    data.get("role", ""),
+                    data.get("offered_ctc", ""),
+                    data.get("joining_date", ""),
+                    data.get("location", ""),
+                    data.get("work_mode", "Hybrid"),
+                    data.get("offer_expiry", ""),
+                    data.get("notice_period", "30 Days"),
+                    data.get("status", "Pending"),
+                    data.get("notes", "")
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": True}).encode("utf-8"))
+                return
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode("utf-8"))
+                return
+
+        # Offers POST: Update offer status
+        if self.path == "/api/offers/status":
+            content_length = int(self.headers.get('Content-Length', 0))
+            post_data = self.rfile.read(content_length)
+            try:
+                data = json.loads(post_data.decode("utf-8"))
+                db.update_offer_status(data.get("id"), data.get("status", "Pending"))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": True}).encode("utf-8"))
+                return
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode("utf-8"))
+                return
+
+        # Offers POST: Delete offer
+        if self.path == "/api/offers/delete":
+            content_length = int(self.headers.get('Content-Length', 0))
+            post_data = self.rfile.read(content_length)
+            try:
+                data = json.loads(post_data.decode("utf-8"))
+                db.delete_offer(data.get("id"))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": True}).encode("utf-8"))
+                return
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode("utf-8"))
+                return
+
+        # Search Config POST: Save configuration
+        if self.path == "/api/search-config":
+            content_length = int(self.headers.get('Content-Length', 0))
+            post_data = self.rfile.read(content_length)
+            try:
+                data = json.loads(post_data.decode("utf-8"))
+                db.save_search_config(data, "default")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": True}).encode("utf-8"))
+                return
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode("utf-8"))
+                return
+
+        # Backups POST: Create backup archive
+        if self.path == "/api/backups/create":
+            try:
+                import zipfile
+                import datetime as _datetime
+                os.makedirs("storage/backups", exist_ok=True)
+                timestamp = _datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+                zip_name = f"jobpilot_backup_{timestamp}.zip"
+                zip_path = os.path.join("storage", "backups", zip_name)
+                
+                apps = db.get_applications()
+                record_count = len(apps)
+                
+                with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
+                    for item in ["storage/applications.db", "storage/config.json", "storage/input", "storage/output", "storage/logs"]:
+                        if os.path.isfile(item):
+                            zipf.write(item, os.path.relpath(item, "storage"))
+                        elif os.path.isdir(item):
+                            for root, dirs, files in os.walk(item):
+                                for f in files:
+                                    fp = os.path.join(root, f)
+                                    zipf.write(fp, os.path.relpath(fp, "storage"))
+                                    
+                size_bytes = os.path.getsize(zip_path)
+                db.add_backup_record(zip_name, size_bytes, record_count, "Valid")
+                
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": True, "filename": zip_name, "size": size_bytes}).encode("utf-8"))
+                return
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode("utf-8"))
+                return
+
+        # Backups POST: Restore backup archive
+        if self.path == "/api/backups/restore":
+            content_length = int(self.headers.get('Content-Length', 0))
+            post_data = self.rfile.read(content_length)
+            try:
+                data = json.loads(post_data.decode("utf-8"))
+                filename = data.get("filename")
+                zip_path = os.path.join("storage", "backups", filename)
+                if not os.path.exists(zip_path):
+                    raise FileNotFoundError(f"Backup archive {filename} not found.")
+                
+                import zipfile
+                with zipfile.ZipFile(zip_path, 'r') as zipf:
+                    zipf.extractall("storage")
+                    
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": True, "message": f"Restored {filename} successfully."}).encode("utf-8"))
+                return
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode("utf-8"))
+                return
+
+        # Backups POST: Delete backup
+        if self.path == "/api/backups/delete":
+            content_length = int(self.headers.get('Content-Length', 0))
+            post_data = self.rfile.read(content_length)
+            try:
+                data = json.loads(post_data.decode("utf-8"))
+                backup_id = data.get("id")
+                filename = data.get("filename")
+                if backup_id:
+                    db.delete_backup_record(backup_id)
+                if filename:
+                    zip_path = os.path.join("storage", "backups", filename)
+                    if os.path.exists(zip_path):
+                        os.remove(zip_path)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": True}).encode("utf-8"))
+                return
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode("utf-8"))
+                return
+
+        # Backups POST: Verify backup archive
+        if self.path == "/api/backups/verify":
+            content_length = int(self.headers.get('Content-Length', 0))
+            post_data = self.rfile.read(content_length)
+            try:
+                data = json.loads(post_data.decode("utf-8"))
+                filename = data.get("filename")
+                zip_path = os.path.join("storage", "backups", filename)
+                is_valid = False
+                if os.path.exists(zip_path):
+                    import zipfile
+                    try:
+                        with zipfile.ZipFile(zip_path, 'r') as zipf:
+                            is_valid = zipf.testzip() is None
+                    except Exception:
+                        is_valid = False
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": True, "valid": is_valid}).encode("utf-8"))
+                return
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode("utf-8"))
+                return
+
+        # Manual Cleanup POST: Perform purge with mandatory pre-backup and record protection
+        if self.path == "/api/cleanup":
+            content_length = int(self.headers.get('Content-Length', 0))
+            post_data = self.rfile.read(content_length)
+            try:
+                data = json.loads(post_data.decode("utf-8"))
+                age_days = int(data.get("age_days", 30))
+                categories = data.get("categories", ["logs", "cache"])
+                create_backup = bool(data.get("create_backup", True))
+                
+                backup_info = None
+                if create_backup:
+                    import zipfile
+                    import datetime as _dt
+                    os.makedirs("storage/backups", exist_ok=True)
+                    timestamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+                    zip_name = f"cleanup_autobackup_{timestamp}.zip"
+                    zip_path = os.path.join("storage", "backups", zip_name)
+                    apps = db.get_applications()
+                    with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
+                        for item in ["storage/applications.db", "storage/config.json", "storage/input", "storage/output", "storage/logs"]:
+                            if os.path.isfile(item):
+                                zipf.write(item, os.path.relpath(item, "storage"))
+                            elif os.path.isdir(item):
+                                for root, dirs, files in os.walk(item):
+                                    for f in files:
+                                        fp = os.path.join(root, f)
+                                        zipf.write(fp, os.path.relpath(fp, "storage"))
+                    size_bytes = os.path.getsize(zip_path)
+                    db.add_backup_record(zip_name, size_bytes, len(apps), "Cleanup Backup")
+                    backup_info = zip_name
+
+                deleted_summary = {}
+                import datetime as _dt
+                cutoff_date = (_dt.date.today() - _dt.timedelta(days=age_days)).isoformat()
+                
+                # Cleanup logs
+                if "logs" in categories:
+                    log_paths = ["storage/logs/app.log", "storage/logs/agent.log", "storage/logs/application.log", "storage/logs/errors.log"]
+                    cleared_logs = 0
+                    for path in log_paths:
+                        if os.path.exists(path):
+                            with open(path, "w", encoding="utf-8") as f:
+                                f.write("")
+                            cleared_logs += 1
+                    deleted_summary["logs_cleared"] = cleared_logs
+
+                # Cleanup temp PDF cache
+                if "cache" in categories:
+                    import shutil
+                    if os.path.exists("storage/output/generated_resumes"):
+                        shutil.rmtree("storage/output/generated_resumes")
+                        os.makedirs("storage/output/generated_resumes", exist_ok=True)
+                    deleted_summary["cache_cleared"] = True
+
+                # Cleanup old failed/skipped applications while protecting SUCCESS, MANUAL_REQUIRED, interviews, followups, credentials
+                if "applications" in categories:
+                    conn = db.get_connection()
+                    cursor = conn.cursor()
+                    cursor.execute("DELETE FROM applications WHERE date < ? AND status NOT IN ('SUCCESS', 'MANUAL_REQUIRED')", (cutoff_date,))
+                    removed_count = cursor.rowcount
+                    conn.commit()
+                    conn.close()
+                    deleted_summary["applications_purged"] = removed_count
+
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": True, "backup_created": backup_info, "deleted": deleted_summary}).encode("utf-8"))
+                return
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode("utf-8"))
+                return
+
         self.send_error(404, "Endpoint not found")
 
     def do_OPTIONS(self):

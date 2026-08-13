@@ -247,7 +247,7 @@ Respond ONLY with valid JSON in this exact structure — no prose, no markdown f
             return "Apache Spark, dbt (data build tool), Kafka, Databricks, Azure Data Factory"
         elif "skill gaps" in prompt_lower or "compare skills" in prompt_lower:
             # Snowflake is already in the profile — do NOT list it here
-            return "Potential gaps: Apache Spark, dbt, Databricks, PySpark, Azure Data Factory"
+            return "Potential gaps: Apache Spark, dbt, Databricks, PySpark, Azure Data Factory, AWS"
         elif "tailored_resume_json" in prompt_lower or "exact structure" in prompt_lower:
             # Return a realistic structured JSON overlay
             return json.dumps({

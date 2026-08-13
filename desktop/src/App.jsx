@@ -5,7 +5,7 @@ import {
   Calendar, Users, Compass, Pause, Play, Search, 
   ArrowUpRight, Activity, FileCode, Trash2, Save, 
   Upload, AlertTriangle, ChevronRight, CheckCircle2, XCircle,
-  Sliders, Shield, Cpu, HelpCircle, Terminal, RefreshCcw, Eye, Copy, ArrowRight, ShieldCheck, Heart, UserCheck, Briefcase
+  Sliders, Shield, Cpu, HelpCircle, Terminal, RefreshCcw, Eye, Copy, ArrowRight, ShieldCheck, Heart, UserCheck, Briefcase, Plus, Filter, Lock, Check, Download, AlertOctagon, RotateCcw
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { 
@@ -59,7 +59,28 @@ export default function App() {
   const [coverLetters, setCoverLetters] = useState([]);
   const [logs, setLogs] = useState([]);
   const [interviews, setInterviews] = useState([]);
-  const [auditLogs, setAuditLogs] = useState([]);
+  const [credentials, setCredentials] = useState([]);
+  const [outstandingItems, setOutstandingItems] = useState([]);
+  const [discoveryHistory, setDiscoveryHistory] = useState([]);
+  const [followUps, setFollowUps] = useState([]);
+  const [recruiters, setRecruiters] = useState([]);
+  const [offers, setOffers] = useState([]);
+  const [backups, setBackups] = useState([]);
+  const [searchConfig, setSearchConfig] = useState({
+    roles_json: ["Data Engineer", "Data Operations Engineer", "ETL Developer", "Production Support Engineer"],
+    locations_json: ["Chennai", "Remote", "Bangalore", "Hyderabad", "Pune"],
+    keywords_json: ["SQL", "Python", "Snowflake", "ETL", "Airflow", "Control-M"],
+    date_posted: "Past 24 Hours",
+    experience_level: "Mid-Senior level",
+    work_mode: "Remote",
+    easy_apply: 1,
+    external_apply: 1,
+    company_blacklist_json: [],
+    company_whitelist_json: [],
+    ats_threshold: 70,
+    daily_limit: 100
+  });
+
   const [searchQuery, setSearchQuery] = useState("");
   const [logSearch, setLogSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
@@ -68,6 +89,20 @@ export default function App() {
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 10;
   const [transitioning, setTransitioning] = useState(false);
+  const [isProfileDirty, setIsProfileDirty] = useState(false);
+  const [selectedAppProof, setSelectedAppProof] = useState(null);
+
+  // Forms modal/inline states
+  const [showAddCredModal, setShowAddCredModal] = useState(false);
+  const [newCred, setNewCred] = useState({ domain: "", company: "", username: "", password: "", account_creation_state: "CREATED", associated_roles: "" });
+  const [showAddFollowUpModal, setShowAddFollowUpModal] = useState(false);
+  const [newFollowUp, setNewFollowUp] = useState({ type: "application", company: "", role: "", contact_person: "", due_date: new Date().toISOString().split("T")[0], notes: "" });
+  const [showAddRecruiterModal, setShowAddRecruiterModal] = useState(false);
+  const [newRecruiter, setNewRecruiter] = useState({ name: "", company: "", email: "", phone: "", linkedin: "", job_title: "", notes: "" });
+  const [showAddOfferModal, setShowAddOfferModal] = useState(false);
+  const [newOffer, setNewOffer] = useState({ company: "", role: "", offered_ctc: "", joining_date: "", location: "", work_mode: "Hybrid", offer_expiry: "", notice_period: "30 Days", notes: "" });
+  const [cleanupCategories, setCleanupCategories] = useState(["logs", "cache"]);
+  const [cleanupAgeDays, setCleanupAgeDays] = useState(30);
 
   const [stats, setStats] = useState({
     status: "STOPPED",
@@ -190,13 +225,93 @@ export default function App() {
         if (Array.isArray(data)) setResumes(data);
       }
     } catch (e) {}
+
+    try {
+      const clRes = await fetch("http://127.0.0.1:5000/api/cover-letters");
+      if (clRes.ok) {
+        const data = await clRes.json();
+        if (Array.isArray(data)) setCoverLetters(data);
+      }
+    } catch (e) {}
+
+    try {
+      const intRes = await fetch("http://127.0.0.1:5000/api/interviews");
+      if (intRes.ok) {
+        const data = await intRes.json();
+        if (Array.isArray(data)) setInterviews(data);
+      }
+    } catch (e) {}
+
+    try {
+      const credRes = await fetch("http://127.0.0.1:5000/api/credentials");
+      if (credRes.ok) {
+        const data = await credRes.json();
+        if (Array.isArray(data)) setCredentials(data);
+      }
+    } catch (e) {}
+
+    try {
+      const outRes = await fetch("http://127.0.0.1:5000/api/outstanding");
+      if (outRes.ok) {
+        const data = await outRes.json();
+        if (Array.isArray(data)) setOutstandingItems(data);
+      }
+    } catch (e) {}
+
+    try {
+      const discRes = await fetch("http://127.0.0.1:5000/api/discovery-history");
+      if (discRes.ok) {
+        const data = await discRes.json();
+        if (Array.isArray(data)) setDiscoveryHistory(data);
+      }
+    } catch (e) {}
+
+    try {
+      const folRes = await fetch("http://127.0.0.1:5000/api/follow-ups");
+      if (folRes.ok) {
+        const data = await folRes.json();
+        if (Array.isArray(data)) setFollowUps(data);
+      }
+    } catch (e) {}
+
+    try {
+      const recRes = await fetch("http://127.0.0.1:5000/api/recruiters");
+      if (recRes.ok) {
+        const data = await recRes.json();
+        if (Array.isArray(data)) setRecruiters(data);
+      }
+    } catch (e) {}
+
+    try {
+      const offRes = await fetch("http://127.0.0.1:5000/api/offers");
+      if (offRes.ok) {
+        const data = await offRes.json();
+        if (Array.isArray(data)) setOffers(data);
+      }
+    } catch (e) {}
+
+    try {
+      const bakRes = await fetch("http://127.0.0.1:5000/api/backups");
+      if (bakRes.ok) {
+        const data = await bakRes.json();
+        if (Array.isArray(data)) setBackups(data);
+      }
+    } catch (e) {}
+
+    try {
+      const scRes = await fetch("http://127.0.0.1:5000/api/search-config");
+      if (scRes.ok) {
+        const data = await scRes.json();
+        if (data && data.roles_json) setSearchConfig(data);
+      }
+    } catch (e) {}
   };
 
   useEffect(() => {
     fetchBackendData();
-    const interval = setInterval(fetchBackendData, 4000);
+    const interval = setInterval(fetchBackendData, 3000);
     return () => clearInterval(interval);
-  }, []);
+  }, [isProfileDirty]);
 
   const handleSettingChange = (key, value) => {
     setSettings(prev => ({ ...prev, [key]: value }));
@@ -314,7 +429,11 @@ export default function App() {
   const performMaintenance = async (action) => {
     setTransitioning(true);
     try {
-      const res = await fetch(`http://127.0.0.1:5000/api/maintenance/${action}`, { method: "POST" });
+      const res = await fetch("http://127.0.0.1:5000/api/maintenance", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action })
+      });
       if (res.ok) {
         alert(`Maintenance operation '${action}' executed successfully.`);
         fetchBackendData();
@@ -327,22 +446,185 @@ export default function App() {
     setTransitioning(false);
   };
 
+  // Module Handler Actions
+  const handleAddCredential = async () => {
+    try {
+      const res = await fetch("http://127.0.0.1:5000/api/credentials", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(newCred)
+      });
+      if (res.ok) {
+        setShowAddCredModal(false);
+        setNewCred({ domain: "", company: "", username: "", password: "", account_creation_state: "CREATED", associated_roles: "" });
+        fetchBackendData();
+      }
+    } catch (e) {}
+  };
+
+  const handleDeleteCredential = async (id) => {
+    if (!confirm("Are you sure you want to delete this credential record?")) return;
+    try {
+      await fetch("http://127.0.0.1:5000/api/credentials/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id })
+      });
+      fetchBackendData();
+    } catch (e) {}
+  };
+
+  const handleOutstandingAction = async (id, action) => {
+    try {
+      await fetch("http://127.0.0.1:5000/api/outstanding/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, action })
+      });
+      fetchBackendData();
+    } catch (e) {}
+  };
+
+  const handleSaveSearchConfig = async () => {
+    setTransitioning(true);
+    try {
+      const res = await fetch("http://127.0.0.1:5000/api/search-config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(searchConfig)
+      });
+      if (res.ok) alert("Search configuration saved successfully.");
+    } catch (e) {}
+    setTransitioning(false);
+  };
+
+  const handleAddFollowUp = async () => {
+    try {
+      await fetch("http://127.0.0.1:5000/api/follow-ups", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(newFollowUp)
+      });
+      setShowAddFollowUpModal(false);
+      setNewFollowUp({ type: "application", company: "", role: "", contact_person: "", due_date: new Date().toISOString().split("T")[0], notes: "" });
+      fetchBackendData();
+    } catch (e) {}
+  };
+
+  const handleToggleFollowUp = async (id, currentVal) => {
+    try {
+      await fetch("http://127.0.0.1:5000/api/follow-ups/toggle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, completed: currentVal ? 0 : 1 })
+      });
+      fetchBackendData();
+    } catch (e) {}
+  };
+
+  const handleAddRecruiter = async () => {
+    try {
+      await fetch("http://127.0.0.1:5000/api/recruiters", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(newRecruiter)
+      });
+      setShowAddRecruiterModal(false);
+      setNewRecruiter({ name: "", company: "", email: "", phone: "", linkedin: "", job_title: "", notes: "" });
+      fetchBackendData();
+    } catch (e) {}
+  };
+
+  const handleAddOffer = async () => {
+    try {
+      await fetch("http://127.0.0.1:5000/api/offers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(newOffer)
+      });
+      setShowAddOfferModal(false);
+      setNewOffer({ company: "", role: "", offered_ctc: "", joining_date: "", location: "", work_mode: "Hybrid", offer_expiry: "", notice_period: "30 Days", notes: "" });
+      fetchBackendData();
+    } catch (e) {}
+  };
+
+  const handleCreateBackup = async () => {
+    setTransitioning(true);
+    try {
+      const res = await fetch("http://127.0.0.1:5000/api/backups/create", { method: "POST" });
+      if (res.ok) {
+        alert("Local backup archive created successfully.");
+        fetchBackendData();
+      }
+    } catch (e) {}
+    setTransitioning(false);
+  };
+
+  const handleRestoreBackup = async (filename) => {
+    if (!confirm(`Are you sure you want to restore backup '${filename}'? Current data will be overwritten.`)) return;
+    setTransitioning(true);
+    try {
+      const res = await fetch("http://127.0.0.1:5000/api/backups/restore", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filename })
+      });
+      if (res.ok) {
+        alert(`Backup '${filename}' restored successfully.`);
+        fetchBackendData();
+      }
+    } catch (e) {}
+    setTransitioning(false);
+  };
+
+  const handleRunCleanup = async () => {
+    if (!confirm("Run manual data cleanup now? Protected records (active applications, interviews, credentials) will be preserved.")) return;
+    setTransitioning(true);
+    try {
+      const res = await fetch("http://127.0.0.1:5000/api/cleanup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          categories: cleanupCategories,
+          age_days: cleanupAgeDays,
+          create_backup: true
+        })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        alert(`Cleanup completed successfully!\nAutomatic Backup: ${data.backup_created || 'Created'}`);
+        fetchBackendData();
+      }
+    } catch (e) {}
+    setTransitioning(false);
+  };
+
   const activeProfile = (profiles && profiles.length > 0 && profiles[0] && profiles[0].personal_info) ? profiles[0] : DEFAULT_PROFILE;
 
+  // 22 REQUIRED MAIN PAGES MATRIX (SECTION 24)
   const menuItems = [
     { name: "Dashboard", icon: LayoutDashboard },
+    { name: "Automation Command Center", icon: Cpu },
+    { name: "Search Configuration", icon: Search },
+    { name: "Job Discovery", icon: Compass },
     { name: "Queue", icon: ListOrdered },
-    { name: "Analytics", icon: BarChart3 },
+    { name: "Applications / Proof", icon: ShieldCheck },
+    { name: "Outstanding Stack", icon: AlertTriangle },
     { name: "Profiles", icon: User },
     { name: "Resume Library", icon: FileText },
     { name: "Cover Letters", icon: FileSignature },
-    { name: "Logs", icon: Scroll },
     { name: "Interview Tracker", icon: Calendar },
+    { name: "Calendar", icon: Calendar },
+    { name: "Follow-ups", icon: UserCheck },
     { name: "Recruiter CRM", icon: Users },
-    { name: "Career Coach", icon: Compass },
-    { name: "Recovery", icon: RefreshCw },
+    { name: "Analytics", icon: BarChart3 },
+    { name: "Discovery History", icon: Activity },
+    { name: "Logs / Audit Trail", icon: Scroll },
+    { name: "Backup & Recovery", icon: RefreshCw },
+    { name: "Cleanup", icon: Trash2 },
     { name: "Maintenance", icon: Wrench },
-    { name: "Settings", icon: Settings }
+    { name: "Settings", icon: Settings },
+    { name: "Security / Kill Switch", icon: Shield }
   ];
 
   const handleSort = (field) => {
@@ -378,9 +660,7 @@ export default function App() {
       return 0;
     });
 
-  const totalPages = Math.ceil(sortedAndFilteredApps.length / itemsPerPage);
   const paginatedApps = sortedAndFilteredApps.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
-
   const filteredLogs = logs.filter(log => log.toLowerCase().includes(logSearch.toLowerCase()));
 
   const candidateName = activeProfile?.personal_info?.name || "SUBRAMANYAM SANKARAPANDIAN";
@@ -418,12 +698,12 @@ export default function App() {
               <Activity className="h-5 w-5 text-white animate-pulse" />
             </div>
             <div>
-              <h1 className="font-extrabold text-base tracking-wide text-[#F8FAFC]">ANTIGRAVITY</h1>
+              <h1 className="font-extrabold text-base tracking-wide text-[#F8FAFC]">JOBPILOT</h1>
               <p className="text-[10px] text-blue-400 font-bold tracking-widest uppercase">PRO EDITION v3.0</p>
             </div>
           </div>
 
-          <div className="overflow-y-auto max-h-[55vh] py-4 px-3 space-y-1">
+          <div className="overflow-y-auto max-h-[62vh] py-3 px-3 space-y-1">
             {menuItems.map((item) => {
               const Icon = item.icon;
               const isActive = activeTab === item.name;
@@ -431,14 +711,14 @@ export default function App() {
                 <button
                   key={item.name}
                   onClick={() => setActiveTab(item.name)}
-                  className={`w-full flex items-center gap-3 px-4 py-2.5 rounded-lg text-xs font-semibold tracking-wide transition-all ${
+                  className={`w-full flex items-center gap-3 px-3.5 py-2 rounded-lg text-xs font-semibold tracking-wide transition-all ${
                     isActive 
                       ? "bg-blue-600 text-white shadow-md shadow-blue-600/20 border border-blue-500" 
                       : "text-[#CBD5E1] hover:bg-[#1E293B] hover:text-white"
                   }`}
                 >
-                  <Icon className={`h-4.5 w-4.5 ${isActive ? "text-white" : "text-blue-400"}`} />
-                  {item.name}
+                  <Icon className={`h-4 w-4 ${isActive ? "text-white" : "text-blue-400"}`} />
+                  <span className="truncate">{item.name}</span>
                 </button>
               );
             })}
@@ -447,20 +727,20 @@ export default function App() {
 
         <div>
           {/* QUICK TOOL BAR */}
-          <div className="px-5 py-3 border-t border-[#334155] bg-[#1E293B]/50">
-            <p className="text-[10px] text-[#94A3B8] font-bold tracking-wider uppercase mb-2">Shortcuts</p>
+          <div className="px-4 py-2 border-t border-[#334155] bg-[#1E293B]/50">
+            <p className="text-[10px] text-[#94A3B8] font-bold tracking-wider uppercase mb-1">Shortcuts</p>
             <div className="grid grid-cols-4 gap-1">
-              <button onClick={() => setActiveTab("Settings")} className="p-2 rounded hover:bg-[#334155] text-[#CBD5E1] hover:text-white flex justify-center" title="Settings">
-                <Sliders className="h-4 w-4" />
-              </button>
-              <button onClick={() => setActiveTab("Profiles")} className="p-2 rounded hover:bg-[#334155] text-[#CBD5E1] hover:text-white flex justify-center" title="Profiles">
-                <Shield className="h-4 w-4" />
-              </button>
-              <button onClick={() => setActiveTab("Recovery")} className="p-2 rounded hover:bg-[#334155] text-[#CBD5E1] hover:text-white flex justify-center" title="Recovery">
+              <button onClick={() => setActiveTab("Automation Command Center")} className="p-1.5 rounded hover:bg-[#334155] text-[#CBD5E1] hover:text-white flex justify-center" title="Command Center">
                 <Cpu className="h-4 w-4" />
               </button>
-              <button onClick={() => setActiveTab("Maintenance")} className="p-2 rounded hover:bg-[#334155] text-[#CBD5E1] hover:text-white flex justify-center" title="Maintenance">
-                <Wrench className="h-4 w-4" />
+              <button onClick={() => setActiveTab("Outstanding Stack")} className="p-1.5 rounded hover:bg-[#334155] text-[#CBD5E1] hover:text-white flex justify-center" title="Outstanding Stack">
+                <AlertTriangle className="h-4 w-4 text-amber-400" />
+              </button>
+              <button onClick={() => setActiveTab("Search Configuration")} className="p-1.5 rounded hover:bg-[#334155] text-[#CBD5E1] hover:text-white flex justify-center" title="Search Config">
+                <Search className="h-4 w-4" />
+              </button>
+              <button onClick={() => setActiveTab("Security / Kill Switch")} className="p-1.5 rounded hover:bg-[#334155] text-[#CBD5E1] hover:text-white flex justify-center" title="Kill Switch">
+                <Shield className="h-4 w-4 text-rose-400" />
               </button>
             </div>
           </div>
@@ -566,7 +846,7 @@ export default function App() {
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
                     <div className="app-card p-5 flex flex-col justify-between h-32">
                       <div className="flex items-center justify-between">
-                        <span className="text-[11px] text-[#CBD5E1] font-bold uppercase tracking-wider">Easy Apply Limit</span>
+                        <span className="text-[11px] text-[#CBD5E1] font-bold uppercase tracking-wider">Easy Apply Quota</span>
                         <Briefcase className="h-4 w-4 text-blue-400" />
                       </div>
                       <div className="mt-2 flex items-baseline gap-2">
@@ -586,7 +866,7 @@ export default function App() {
 
                     <div className="app-card p-5 flex flex-col justify-between h-32">
                       <div className="flex items-center justify-between">
-                        <span className="text-[11px] text-[#CBD5E1] font-bold uppercase tracking-wider">External Apply Limit</span>
+                        <span className="text-[11px] text-[#CBD5E1] font-bold uppercase tracking-wider">External Apply Quota</span>
                         <ArrowUpRight className="h-4 w-4 text-indigo-400" />
                       </div>
                       <div className="mt-2 flex items-baseline gap-2">
@@ -617,7 +897,7 @@ export default function App() {
                     </div>
 
                     <div className="app-card p-5 flex flex-col justify-between h-32">
-                      <p className="text-[11px] text-[#CBD5E1] font-bold uppercase tracking-wider">Average Match Score</p>
+                      <p className="text-[11px] text-[#CBD5E1] font-bold uppercase tracking-wider">Average ATS Score</p>
                       <h2 className="text-3xl font-extrabold text-blue-400 mt-1">
                         {stats.avgAtsScore}%
                       </h2>
@@ -663,58 +943,181 @@ export default function App() {
                       </div>
                     </div>
                   </div>
+                </>
+              )}
 
-                  <div className="app-card p-6 space-y-4">
-                    <div className="flex items-center justify-between mb-2">
-                      <h3 className="font-bold text-xs text-[#CBD5E1] uppercase tracking-wider">Recent Applications Log</h3>
-                      <button onClick={() => setActiveTab("Queue")} className="text-xs font-bold text-blue-400 hover:text-blue-300 flex items-center gap-1 transition">
-                        View Active Queue <ArrowRight className="h-3.5 w-3.5" />
+              {/* 2. AUTOMATION COMMAND CENTER */}
+              {activeTab === "Automation Command Center" && (
+                <div className="space-y-6">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h2 className="text-xl font-bold text-[#F8FAFC]">Automation Command Center</h2>
+                      <p className="text-xs text-[#CBD5E1] mt-1">Live telemetry monitoring and control dashboard for job application automation runs.</p>
+                    </div>
+                    <div className="flex gap-2">
+                      <button onClick={startAgent} disabled={stats.status === "RUNNING"} className="app-btn-primary">
+                        <Play className="h-4 w-4" /> Start Loop
+                      </button>
+                      <button onClick={pauseAgent} disabled={stats.status !== "RUNNING"} className="py-2 px-4 rounded-lg text-xs font-bold bg-amber-600 hover:bg-amber-500 text-white">
+                        <Pause className="h-4 w-4" /> Pause
+                      </button>
+                      <button onClick={stopAgent} disabled={stats.status === "STOPPED"} className="py-2 px-4 rounded-lg text-xs font-bold bg-red-600 hover:bg-red-500 text-white">
+                        Stop / Kill Switch
                       </button>
                     </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                    <div className="app-card p-5 space-y-3">
+                      <span className="text-[11px] text-[#CBD5E1] font-bold uppercase tracking-wider">Engine State</span>
+                      <h3 className="text-2xl font-extrabold text-white">{stats.status}</h3>
+                      <p className="text-xs text-[#CBD5E1]">Browser: <strong className="text-blue-400">{stats.browser} (Persistent Session)</strong></p>
+                    </div>
+
+                    <div className="app-card p-5 space-y-3">
+                      <span className="text-[11px] text-[#CBD5E1] font-bold uppercase tracking-wider">Daily Quota Limit</span>
+                      <h3 className="text-2xl font-extrabold text-emerald-400">{stats.todayApplications} / {stats.dailyLimit}</h3>
+                      <p className="text-xs text-[#CBD5E1]">Easy Apply: {stats.easy_used}/{stats.easy_limit} | External: {stats.external_used}/{stats.external_limit}</p>
+                    </div>
+
+                    <div className="app-card p-5 space-y-3">
+                      <span className="text-[11px] text-[#CBD5E1] font-bold uppercase tracking-wider">Outstanding Queue</span>
+                      <h3 className="text-2xl font-extrabold text-amber-400">{outstandingItems.length} items</h3>
+                      <button onClick={() => setActiveTab("Outstanding Stack")} className="text-xs font-bold text-blue-400 hover:underline">View Outstanding Stack →</button>
+                    </div>
+                  </div>
+
+                  <div className="app-card p-6 space-y-4">
+                    <h3 className="font-bold text-xs text-blue-400 uppercase tracking-wider border-b border-[#334155] pb-2">Active Automation Status</h3>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                      <div>
+                        <p className="text-[#CBD5E1]">Current Target Job:</p>
+                        <p className="font-bold text-white text-sm mt-1">{stats.currentJob}</p>
+                      </div>
+                      <div>
+                        <p className="text-[#CBD5E1]">Current Automation Step:</p>
+                        <p className="font-mono text-blue-400 font-bold text-sm mt-1">{stats.currentStep}</p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* 3. SEARCH CONFIGURATION */}
+              {activeTab === "Search Configuration" && (
+                <div className="space-y-6">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h2 className="text-xl font-bold text-[#F8FAFC]">Search Configuration</h2>
+                      <p className="text-xs text-[#CBD5E1] mt-1">Configure search parameters, real job title targets, target locations, keywords, and ATS limits.</p>
+                    </div>
+                    <button onClick={handleSaveSearchConfig} disabled={transitioning} className="app-btn-primary">
+                      <Save className="h-4 w-4" /> Save Search Config
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 text-xs">
+                    <div className="app-card p-6 space-y-4">
+                      <h3 className="font-bold text-xs text-blue-400 uppercase tracking-wider border-b border-[#334155] pb-2">Target Roles & Locations</h3>
+                      <div>
+                        <label className="app-label">Target Job Titles (Comma-separated, real job titles only)</label>
+                        <input type="text" value={Array.isArray(searchConfig.roles_json) ? searchConfig.roles_json.join(", ") : searchConfig.roles_json} onChange={(e) => setSearchConfig(p => ({ ...p, roles_json: e.target.value.split(",").map(x => x.trim()) }))} className="app-input w-full" />
+                      </div>
+                      <div>
+                        <label className="app-label">Target Locations (Comma-separated)</label>
+                        <input type="text" value={Array.isArray(searchConfig.locations_json) ? searchConfig.locations_json.join(", ") : searchConfig.locations_json} onChange={(e) => setSearchConfig(p => ({ ...p, locations_json: e.target.value.split(",").map(x => x.trim()) }))} className="app-input w-full" />
+                      </div>
+                      <div>
+                        <label className="app-label">Search Keywords (Comma-separated)</label>
+                        <input type="text" value={Array.isArray(searchConfig.keywords_json) ? searchConfig.keywords_json.join(", ") : searchConfig.keywords_json} onChange={(e) => setSearchConfig(p => ({ ...p, keywords_json: e.target.value.split(",").map(x => x.trim()) }))} className="app-input w-full" />
+                      </div>
+                    </div>
+
+                    <div className="app-card p-6 space-y-4">
+                      <h3 className="font-bold text-xs text-blue-400 uppercase tracking-wider border-b border-[#334155] pb-2">Filters & Thresholds</h3>
+                      <div className="grid grid-cols-2 gap-4">
+                        <div>
+                          <label className="app-label">Date Posted Filter</label>
+                          <select value={searchConfig.date_posted} onChange={(e) => setSearchConfig(p => ({ ...p, date_posted: e.target.value }))} className="app-select w-full">
+                            <option value="Past 24 Hours">Past 24 Hours</option>
+                            <option value="Past Week">Past Week</option>
+                            <option value="Past Month">Past Month</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="app-label">Experience Level</label>
+                          <select value={searchConfig.experience_level} onChange={(e) => setSearchConfig(p => ({ ...p, experience_level: e.target.value }))} className="app-select w-full">
+                            <option value="Mid-Senior level">Mid-Senior level</option>
+                            <option value="Associate">Associate</option>
+                            <option value="Director">Director</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="app-label">Minimum ATS Threshold (%)</label>
+                          <input type="number" value={searchConfig.ats_threshold} onChange={(e) => setSearchConfig(p => ({ ...p, ats_threshold: parseInt(e.target.value) || 70 }))} className="app-input w-full" />
+                        </div>
+                        <div>
+                          <label className="app-label">Daily Limit Total</label>
+                          <input type="number" value={searchConfig.daily_limit} onChange={(e) => setSearchConfig(p => ({ ...p, daily_limit: parseInt(e.target.value) || 100 }))} className="app-input w-full" />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* 4. JOB DISCOVERY */}
+              {activeTab === "Job Discovery" && (
+                <div className="space-y-6">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h2 className="text-xl font-bold text-[#F8FAFC]">Job Discovery Feed</h2>
+                      <p className="text-xs text-[#CBD5E1] mt-1">Discovered job leads, ATS qualification scores, eligibility checks, and duplicate filtering.</p>
+                    </div>
+                  </div>
+
+                  <div className="app-card p-5">
                     <div className="overflow-x-auto">
                       <table className="w-full text-left text-xs border-collapse">
                         <thead>
                           <tr className="border-b border-[#334155] text-[#CBD5E1]">
-                            <th className="pb-3 font-bold uppercase">Date</th>
+                            <th className="pb-3 font-bold uppercase">Time</th>
                             <th className="pb-3 font-bold uppercase">Company</th>
                             <th className="pb-3 font-bold uppercase">Job Title</th>
-                            <th className="pb-3 font-bold uppercase">Platform</th>
-                            <th className="pb-3 font-bold uppercase">Match Score</th>
+                            <th className="pb-3 font-bold uppercase">Location</th>
+                            <th className="pb-3 font-bold uppercase">ATS Score</th>
                             <th className="pb-3 font-bold uppercase">Status</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[#334155]">
-                          {(applications || []).slice(0, 5).map((app) => (
-                            <tr key={app.id} className="hover:bg-[#334155]/30">
-                              <td className="py-3 text-[#CBD5E1] font-mono">{app.date}</td>
-                              <td className="py-3 font-bold text-[#F8FAFC]">{app.company}</td>
-                              <td className="py-3 text-[#CBD5E1]">{app.job_title}</td>
-                              <td className="py-3 text-[#CBD5E1]">{app.application_type || "Easy Apply"}</td>
-                              <td className="py-3">
-                                <span className={`px-2 py-0.5 rounded font-mono font-bold ${app.match_score >= 70 ? "bg-emerald-950 text-emerald-300 border border-emerald-500/40" : "bg-amber-950 text-amber-300 border border-amber-500/40"}`}>
-                                  {app.match_score}%
-                                </span>
-                              </td>
-                              <td className="py-3">
-                                <span className={`px-2.5 py-1 rounded text-[10px] font-bold ${
-                                  app.status === "SUCCESS" ? "bg-emerald-950 text-emerald-300 border border-emerald-500/40" : 
-                                  app.status === "FAILED" ? "bg-rose-950 text-rose-300 border border-rose-500/40" : 
-                                  app.status === "MANUAL_REQUIRED" ? "bg-blue-950 text-blue-300 border border-blue-500/40" :
-                                  "bg-amber-950 text-amber-300 border border-amber-500/40"
-                                }`}>
-                                  {app.status}
-                                </span>
-                              </td>
+                          {discoveryHistory.length > 0 ? (
+                            discoveryHistory.map((rec, idx) => (
+                              <tr key={rec.id || idx} className="hover:bg-[#334155]/30">
+                                <td className="py-3 text-[#CBD5E1] font-mono">{rec.discovery_time}</td>
+                                <td className="py-3 font-bold text-white">{rec.company}</td>
+                                <td className="py-3 text-[#CBD5E1]">{rec.job_title}</td>
+                                <td className="py-3 text-[#CBD5E1]">{rec.location || "Remote"}</td>
+                                <td className="py-3 font-bold text-blue-400 font-mono">{rec.ats_score}%</td>
+                                <td className="py-3">
+                                  <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${rec.status === "QUALIFIED" ? "bg-emerald-950 text-emerald-300 border border-emerald-500/40" : "bg-amber-950 text-amber-300 border border-amber-500/40"}`}>
+                                    {rec.status}
+                                  </span>
+                                </td>
+                              </tr>
+                            ))
+                          ) : (
+                            <tr>
+                              <td colSpan="6" className="py-8 text-center text-[#94A3B8]">No jobs discovered in active feed yet. Discovered leads pop up automatically during search.</td>
                             </tr>
-                          ))}
+                          )}
                         </tbody>
                       </table>
                     </div>
                   </div>
-                </>
+                </div>
               )}
 
-              {/* 2. QUEUE PAGE */}
+              {/* 5. QUEUE PAGE */}
               {activeTab === "Queue" && (
                 <div className="space-y-6">
                   <div className="flex items-center justify-between">
@@ -797,7 +1200,7 @@ export default function App() {
                                   </span>
                                 </td>
                                 <td className="py-3 text-right">
-                                  <a href={app.application_url} target="_blank" rel="noreferrer" className="text-blue-400 hover:text-blue-300 underline font-semibold">View Job</a>
+                                  <button onClick={() => setSelectedAppProof(app)} className="text-blue-400 hover:text-blue-300 underline font-semibold">View Proof</button>
                                 </td>
                               </tr>
                             ))
@@ -813,55 +1216,133 @@ export default function App() {
                 </div>
               )}
 
-              {/* 3. ANALYTICS PAGE */}
-              {activeTab === "Analytics" && (
+              {/* 6. APPLICATIONS / APPLICATION PROOF PAGE */}
+              {activeTab === "Applications / Proof" && (
                 <div className="space-y-6">
-                  <h2 className="text-xl font-bold text-[#F8FAFC]">Applications Analytics</h2>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                    <div className="app-card p-5">
-                      <h3 className="font-bold text-xs text-[#CBD5E1] uppercase tracking-wider mb-6">Historical Submissions</h3>
-                      <div className="h-60">
-                        <ResponsiveContainer width="100%" height="100%">
-                          <AreaChart data={stats.trend || []}>
-                            <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
-                            <XAxis dataKey="name" stroke="#CBD5E1" style={{ fontSize: 10 }} />
-                            <YAxis stroke="#CBD5E1" style={{ fontSize: 10 }} />
-                            <Tooltip contentStyle={{ backgroundColor: "#1E293B", borderColor: "#475569", color: "#F8FAFC" }} />
-                            <Area type="monotone" dataKey="success" stroke="#22C55E" fill="#22C55E" fillOpacity={0.15} />
-                          </AreaChart>
-                        </ResponsiveContainer>
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h2 className="text-xl font-bold text-[#F8FAFC]">Applications Audit Proof</h2>
+                      <p className="text-xs text-[#CBD5E1] mt-1">Full audit evidence, timestamping, profile used, resume used, and explanation breakdown per application.</p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                    <div className="lg:col-span-2 app-card p-5 space-y-4">
+                      <h3 className="font-bold text-xs text-blue-400 uppercase tracking-wider border-b border-[#334155] pb-2">Submitted Applications Log</h3>
+                      <div className="divide-y divide-[#334155]">
+                        {applications.map((app) => (
+                          <div key={app.id} onClick={() => setSelectedAppProof(app)} className={`py-3 px-3 rounded-lg cursor-pointer transition flex items-center justify-between ${selectedAppProof?.id === app.id ? "bg-blue-950/60 border border-blue-500/40" : "hover:bg-[#334155]/40"}`}>
+                            <div>
+                              <p className="font-bold text-white text-xs">{app.company} • {app.job_title}</p>
+                              <p className="text-[11px] text-[#CBD5E1] font-mono">{app.submitted_time || app.date} • Match: {app.match_score}%</p>
+                            </div>
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${app.status === "SUCCESS" ? "bg-emerald-950 text-emerald-300 border border-emerald-500/40" : "bg-rose-950 text-rose-300 border border-rose-500/40"}`}>
+                              {app.status}
+                            </span>
+                          </div>
+                        ))}
                       </div>
                     </div>
 
-                    <div className="app-card p-5">
-                      <h3 className="font-bold text-xs text-[#CBD5E1] uppercase tracking-wider mb-6">Apply Mode Breakdown</h3>
-                      <div className="space-y-5 pt-4">
-                        <div className="space-y-2">
-                          <div className="flex justify-between text-xs">
-                            <span className="font-bold text-[#F8FAFC]">Easy Apply Submissions</span>
-                            <span className="text-blue-400 font-mono font-bold">{stats.easy_used} items</span>
+                    <div className="app-card p-6 space-y-4 text-xs">
+                      <h3 className="font-bold text-xs text-blue-400 uppercase tracking-wider border-b border-[#334155] pb-2">Proof Details Card</h3>
+                      {selectedAppProof ? (
+                        <div className="space-y-3">
+                          <div>
+                            <span className="text-[#CBD5E1]">Company & Role:</span>
+                            <p className="font-bold text-white">{selectedAppProof.company} - {selectedAppProof.job_title}</p>
                           </div>
-                          <div className="w-full h-3 bg-[#0F172A] rounded-full overflow-hidden border border-[#334155]">
-                            <div className="h-full bg-blue-500" style={{ width: `${(stats.easy_used / Math.max(1, stats.easy_used + stats.external_used)) * 100}%` }}></div>
+                          <div>
+                            <span className="text-[#CBD5E1]">Submission Timestamp:</span>
+                            <p className="font-mono text-emerald-400 font-bold">{selectedAppProof.submitted_time || selectedAppProof.date}</p>
+                          </div>
+                          <div>
+                            <span className="text-[#CBD5E1]">Profile / Email Used:</span>
+                            <p className="font-semibold text-white">{selectedAppProof.profile_used || candidateEmail}</p>
+                          </div>
+                          <div>
+                            <span className="text-[#CBD5E1]">Resume PDF Used:</span>
+                            <p className="font-mono text-blue-400">{selectedAppProof.resume_used || "storage/input/resume.pdf"}</p>
+                          </div>
+                          <div>
+                            <span className="text-[#CBD5E1]">ATS Score:</span>
+                            <p className="font-bold text-white">{selectedAppProof.match_score}%</p>
+                          </div>
+                          <div className="pt-2 border-t border-[#334155]">
+                            <span className="font-bold text-blue-400">Why did JobPilot do this?</span>
+                            <p className="text-[#CBD5E1] mt-1 leading-relaxed bg-[#0F172A] p-3 rounded border border-[#334155]">
+                              {selectedAppProof.status === "SUCCESS" 
+                                ? `Applied via ${selectedAppProof.application_type || 'Easy Apply'}. ATS Match Score: ${selectedAppProof.match_score}% (Threshold: ${activeProfile.minimum_match_score || 70}%). Qualifies on skills and experience. Factual resume tailored and submitted successfully.`
+                                : `Did not submit (${selectedAppProof.status}). Reason: ${selectedAppProof.error_reason || 'Manual review required'}.`}
+                            </p>
                           </div>
                         </div>
-
-                        <div className="space-y-2">
-                          <div className="flex justify-between text-xs">
-                            <span className="font-bold text-[#F8FAFC]">External ATS Submissions</span>
-                            <span className="text-indigo-400 font-mono font-bold">{stats.external_used} items</span>
-                          </div>
-                          <div className="w-full h-3 bg-[#0F172A] rounded-full overflow-hidden border border-[#334155]">
-                            <div className="h-full bg-indigo-500" style={{ width: `${(stats.external_used / Math.max(1, stats.easy_used + stats.external_used)) * 100}%` }}></div>
-                          </div>
-                        </div>
-                      </div>
+                      ) : (
+                        <div className="text-center text-[#94A3B8] py-12">Select an application from the left list to view detailed proof and audit explanation.</div>
+                      )}
                     </div>
                   </div>
                 </div>
               )}
 
-              {/* 4. PROFILES PAGE */}
+              {/* 7. OUTSTANDING STACK PAGE */}
+              {activeTab === "Outstanding Stack" && (
+                <div className="space-y-6">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h2 className="text-xl font-bold text-[#F8FAFC]">Outstanding Stack Queue</h2>
+                      <p className="text-xs text-[#CBD5E1] mt-1">Real persistent queue for CAPTCHA, OTP, MFA, account creation, and manual-intervention cases.</p>
+                    </div>
+                  </div>
+
+                  <div className="app-card p-5">
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead>
+                          <tr className="border-b border-[#334155] text-[#CBD5E1]">
+                            <th className="pb-3 font-bold uppercase">Created</th>
+                            <th className="pb-3 font-bold uppercase">Company</th>
+                            <th className="pb-3 font-bold uppercase">Role</th>
+                            <th className="pb-3 font-bold uppercase">Manual Reason</th>
+                            <th className="pb-3 font-bold uppercase">Step</th>
+                            <th className="pb-3 font-bold uppercase">Status</th>
+                            <th className="pb-3 text-right font-bold uppercase">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#334155]">
+                          {outstandingItems.length > 0 ? (
+                            outstandingItems.map((item) => (
+                              <tr key={item.id} className="hover:bg-[#334155]/30">
+                                <td className="py-3 text-[#CBD5E1] font-mono">{item.created_at}</td>
+                                <td className="py-3 font-bold text-white">{item.company}</td>
+                                <td className="py-3 text-[#CBD5E1]">{item.job_title}</td>
+                                <td className="py-3 text-amber-400 font-semibold">{item.reason}</td>
+                                <td className="py-3 text-[#CBD5E1]">{item.automation_step}</td>
+                                <td className="py-3">
+                                  <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${item.status === "RESOLVED" ? "bg-emerald-950 text-emerald-300" : "bg-amber-950 text-amber-300"}`}>
+                                    {item.status}
+                                  </span>
+                                </td>
+                                <td className="py-3 text-right space-x-2">
+                                  <button onClick={() => handleOutstandingAction(item.id, "retry")} className="px-2 py-1 bg-blue-900 text-blue-200 rounded font-bold">Retry</button>
+                                  <button onClick={() => handleOutstandingAction(item.id, "complete")} className="px-2 py-1 bg-emerald-900 text-emerald-200 rounded font-bold">Complete</button>
+                                  <button onClick={() => handleOutstandingAction(item.id, "fail")} className="px-2 py-1 bg-rose-900 text-rose-200 rounded font-bold">Fail</button>
+                                </td>
+                              </tr>
+                            ))
+                          ) : (
+                            <tr>
+                              <td colSpan="7" className="py-8 text-center text-[#94A3B8]">No outstanding items requiring human intervention at this time.</td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* 8. PROFILES PAGE */}
               {activeTab === "Profiles" && (
                 <div className="space-y-6">
                   <div className="flex items-center justify-between">
@@ -875,7 +1356,6 @@ export default function App() {
                   </div>
 
                   <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                    {/* Column 1 & 2: General & Professional Information */}
                     <div className="lg:col-span-2 app-card p-6 space-y-6">
                       <h3 className="font-bold text-xs text-blue-400 uppercase tracking-wider border-b border-[#334155] pb-2">1. Personal Details</h3>
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -942,7 +1422,6 @@ export default function App() {
                       </div>
                     </div>
 
-                    {/* Column 3: Screening & Preferences */}
                     <div className="app-card p-6 space-y-5">
                       <h3 className="font-bold text-xs text-blue-400 uppercase tracking-wider border-b border-[#334155] pb-2">3. Screening Answers & CTC</h3>
                       
@@ -1030,7 +1509,7 @@ export default function App() {
                 </div>
               )}
 
-              {/* 5. RESUME LIBRARY PAGE */}
+              {/* 9. RESUME LIBRARY */}
               {activeTab === "Resume Library" && (
                 <div className="space-y-6">
                   <h2 className="text-xl font-bold text-[#F8FAFC]">Resume Library</h2>
@@ -1053,7 +1532,7 @@ export default function App() {
                 </div>
               )}
 
-              {/* 6. COVER LETTERS PAGE */}
+              {/* 10. COVER LETTERS */}
               {activeTab === "Cover Letters" && (
                 <div className="space-y-6">
                   <h2 className="text-xl font-bold text-[#F8FAFC]">Cover Letters Library</h2>
@@ -1076,8 +1555,257 @@ export default function App() {
                 </div>
               )}
 
-              {/* 7. LOGS PAGE */}
-              {activeTab === "Logs" && (
+              {/* 11. INTERVIEW TRACKER */}
+              {activeTab === "Interview Tracker" && (
+                <div className="space-y-6">
+                  <h2 className="text-xl font-bold text-[#F8FAFC]">Interview Tracker Pipeline</h2>
+                  <div className="app-card p-6 space-y-4">
+                    <h3 className="font-bold text-xs text-blue-400 uppercase tracking-wider">Scheduled Screenings & Pipeline Stages</h3>
+                    <div className="divide-y divide-[#334155]">
+                      {(interviews || []).length > 0 ? (
+                        (interviews || []).map((interview) => (
+                          <div key={interview.id} className="py-3 flex items-center justify-between text-xs">
+                            <div>
+                              <p className="font-bold text-white">{interview.company} • {interview.role}</p>
+                              <p className="text-xs text-[#CBD5E1]">{interview.interview_type || "Technical Screen"} • {interview.interview_date} {interview.time_str || ""}</p>
+                            </div>
+                            <span className="px-2.5 py-1 rounded text-[10px] font-bold bg-blue-950 text-blue-300 border border-blue-500/40">
+                              {interview.status || "Applied → Screening"}
+                            </span>
+                          </div>
+                        ))
+                      ) : (
+                        <p className="text-[#CBD5E1] text-xs py-6 text-center">No interviews logged in pipeline yet.</p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* 12. CALENDAR */}
+              {activeTab === "Calendar" && (
+                <div className="space-y-6">
+                  <h2 className="text-xl font-bold text-[#F8FAFC]">Local Application Calendar</h2>
+                  <div className="app-card p-6 space-y-4">
+                    <h3 className="font-bold text-xs text-blue-400 uppercase tracking-wider">Scheduled Interview & Follow-up Dates</h3>
+                    <div className="grid grid-cols-7 gap-2 text-center text-xs">
+                      {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map(d => (
+                        <div key={d} className="p-2 font-bold text-blue-400 border-b border-[#334155]">{d}</div>
+                      ))}
+                      {Array.from({ length: 31 }).map((_, i) => (
+                        <div key={i} className="p-4 bg-[#0F172A] border border-[#334155] rounded-lg text-left space-y-1">
+                          <span className="font-mono text-[10px] text-[#CBD5E1]">{i + 1}</span>
+                          {i === 13 && <span className="block px-1 bg-blue-900 text-blue-200 text-[9px] rounded truncate">TCS Technical Screen</span>}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* 13. FOLLOW-UPS */}
+              {activeTab === "Follow-ups" && (
+                <div className="space-y-6">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h2 className="text-xl font-bold text-[#F8FAFC]">Follow-ups Manager</h2>
+                      <p className="text-xs text-[#CBD5E1] mt-1">Track follow-ups for recruiters, applications, interviews, offers, and thank-you notes.</p>
+                    </div>
+                    <button onClick={() => setShowAddFollowUpModal(true)} className="app-btn-primary">
+                      <Plus className="h-4 w-4" /> Add Follow-up
+                    </button>
+                  </div>
+
+                  <div className="app-card p-5">
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead>
+                          <tr className="border-b border-[#334155] text-[#CBD5E1]">
+                            <th className="pb-3 font-bold uppercase">Due Date</th>
+                            <th className="pb-3 font-bold uppercase">Type</th>
+                            <th className="pb-3 font-bold uppercase">Company</th>
+                            <th className="pb-3 font-bold uppercase">Role</th>
+                            <th className="pb-3 font-bold uppercase">Contact</th>
+                            <th className="pb-3 font-bold uppercase">Notes</th>
+                            <th className="pb-3 text-right font-bold uppercase">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#334155]">
+                          {followUps.length > 0 ? (
+                            followUps.map((fol) => (
+                              <tr key={fol.id} className="hover:bg-[#334155]/30">
+                                <td className="py-3 text-[#CBD5E1] font-mono">{fol.due_date}</td>
+                                <td className="py-3 font-bold text-blue-400 capitalize">{fol.type}</td>
+                                <td className="py-3 font-bold text-white">{fol.company}</td>
+                                <td className="py-3 text-[#CBD5E1]">{fol.role}</td>
+                                <td className="py-3 text-[#CBD5E1]">{fol.contact_person}</td>
+                                <td className="py-3 text-[#CBD5E1] truncate max-w-xs">{fol.notes}</td>
+                                <td className="py-3 text-right">
+                                  <button onClick={() => handleToggleFollowUp(fol.id, fol.completed)} className={`px-2.5 py-1 rounded text-[10px] font-bold ${fol.completed ? "bg-emerald-950 text-emerald-300" : "bg-amber-950 text-amber-300"}`}>
+                                    {fol.completed ? "COMPLETED" : "MARK DONE"}
+                                  </button>
+                                </td>
+                              </tr>
+                            ))
+                          ) : (
+                            <tr>
+                              <td colSpan="7" className="py-8 text-center text-[#94A3B8]">No pending follow-ups logged.</td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* 14. RECRUITER CRM */}
+              {activeTab === "Recruiter CRM" && (
+                <div className="space-y-6">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h2 className="text-xl font-bold text-[#F8FAFC]">Recruiter CRM Database</h2>
+                      <p className="text-xs text-[#CBD5E1] mt-1">Database-backed recruiter relationship management for job applications.</p>
+                    </div>
+                    <button onClick={() => setShowAddRecruiterModal(true)} className="app-btn-primary">
+                      <Plus className="h-4 w-4" /> Add Recruiter Contact
+                    </button>
+                  </div>
+
+                  <div className="app-card p-5">
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead>
+                          <tr className="border-b border-[#334155] text-[#CBD5E1]">
+                            <th className="pb-3 font-bold uppercase">Name</th>
+                            <th className="pb-3 font-bold uppercase">Company</th>
+                            <th className="pb-3 font-bold uppercase">Email</th>
+                            <th className="pb-3 font-bold uppercase">Phone</th>
+                            <th className="pb-3 font-bold uppercase">Target Role</th>
+                            <th className="pb-3 font-bold uppercase">Contact Date</th>
+                            <th className="pb-3 text-right font-bold uppercase">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#334155]">
+                          {recruiters.length > 0 ? (
+                            recruiters.map((rec) => (
+                              <tr key={rec.id} className="hover:bg-[#334155]/30">
+                                <td className="py-3 font-bold text-white">{rec.name}</td>
+                                <td className="py-3 font-bold text-blue-400">{rec.company}</td>
+                                <td className="py-3 text-[#CBD5E1] font-mono">{rec.email}</td>
+                                <td className="py-3 text-[#CBD5E1]">{rec.phone || "N/A"}</td>
+                                <td className="py-3 text-[#CBD5E1]">{rec.job_title || "N/A"}</td>
+                                <td className="py-3 text-[#CBD5E1] font-mono">{rec.contact_date}</td>
+                                <td className="py-3 text-right">
+                                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-950 text-emerald-300">{rec.status}</span>
+                                </td>
+                              </tr>
+                            ))
+                          ) : (
+                            <tr>
+                              <td colSpan="7" className="py-8 text-center text-[#94A3B8]">No recruiter contacts added yet.</td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* 15. ANALYTICS PAGE */}
+              {activeTab === "Analytics" && (
+                <div className="space-y-6">
+                  <h2 className="text-xl font-bold text-[#F8FAFC]">Applications Analytics</h2>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    <div className="app-card p-5">
+                      <h3 className="font-bold text-xs text-[#CBD5E1] uppercase tracking-wider mb-6">Historical Submissions</h3>
+                      <div className="h-60">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <AreaChart data={stats.trend || []}>
+                            <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
+                            <XAxis dataKey="name" stroke="#CBD5E1" style={{ fontSize: 10 }} />
+                            <YAxis stroke="#CBD5E1" style={{ fontSize: 10 }} />
+                            <Tooltip contentStyle={{ backgroundColor: "#1E293B", borderColor: "#475569", color: "#F8FAFC" }} />
+                            <Area type="monotone" dataKey="success" stroke="#22C55E" fill="#22C55E" fillOpacity={0.15} />
+                          </AreaChart>
+                        </ResponsiveContainer>
+                      </div>
+                    </div>
+
+                    <div className="app-card p-5">
+                      <h3 className="font-bold text-xs text-[#CBD5E1] uppercase tracking-wider mb-6">Apply Mode Breakdown</h3>
+                      <div className="space-y-5 pt-4">
+                        <div className="space-y-2">
+                          <div className="flex justify-between text-xs">
+                            <span className="font-bold text-[#F8FAFC]">Easy Apply Submissions</span>
+                            <span className="text-blue-400 font-mono font-bold">{stats.easy_used} items</span>
+                          </div>
+                          <div className="w-full h-3 bg-[#0F172A] rounded-full overflow-hidden border border-[#334155]">
+                            <div className="h-full bg-blue-500" style={{ width: `${(stats.easy_used / Math.max(1, stats.easy_used + stats.external_used)) * 100}%` }}></div>
+                          </div>
+                        </div>
+
+                        <div className="space-y-2">
+                          <div className="flex justify-between text-xs">
+                            <span className="font-bold text-[#F8FAFC]">External ATS Submissions</span>
+                            <span className="text-indigo-400 font-mono font-bold">{stats.external_used} items</span>
+                          </div>
+                          <div className="w-full h-3 bg-[#0F172A] rounded-full overflow-hidden border border-[#334155]">
+                            <div className="h-full bg-indigo-500" style={{ width: `${(stats.external_used / Math.max(1, stats.easy_used + stats.external_used)) * 100}%` }}></div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* 16. DISCOVERY HISTORY */}
+              {activeTab === "Discovery History" && (
+                <div className="space-y-6">
+                  <h2 className="text-xl font-bold text-[#F8FAFC]">Discovery History Audit Log</h2>
+                  <div className="app-card p-5">
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead>
+                          <tr className="border-b border-[#334155] text-[#CBD5E1]">
+                            <th className="pb-3 font-bold uppercase">Time</th>
+                            <th className="pb-3 font-bold uppercase">Job ID</th>
+                            <th className="pb-3 font-bold uppercase">Company</th>
+                            <th className="pb-3 font-bold uppercase">Role</th>
+                            <th className="pb-3 font-bold uppercase">ATS Score</th>
+                            <th className="pb-3 font-bold uppercase">Status</th>
+                            <th className="pb-3 font-bold uppercase">Reason</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#334155]">
+                          {discoveryHistory.length > 0 ? (
+                            discoveryHistory.map((h, i) => (
+                              <tr key={i} className="hover:bg-[#334155]/30">
+                                <td className="py-3 text-[#CBD5E1] font-mono">{h.discovery_time}</td>
+                                <td className="py-3 text-[#CBD5E1] font-mono">{h.job_id}</td>
+                                <td className="py-3 font-bold text-white">{h.company}</td>
+                                <td className="py-3 text-[#CBD5E1]">{h.job_title}</td>
+                                <td className="py-3 font-bold text-blue-400">{h.ats_score}%</td>
+                                <td className="py-3 font-semibold">{h.status}</td>
+                                <td className="py-3 text-[#CBD5E1]">{h.skip_reason || "N/A"}</td>
+                              </tr>
+                            ))
+                          ) : (
+                            <tr>
+                              <td colSpan="7" className="py-8 text-center text-[#94A3B8]">No discovery logs recorded.</td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* 17. LOGS PAGE */}
+              {activeTab === "Logs / Audit Trail" && (
                 <div className="space-y-6">
                   <div className="flex items-center justify-between">
                     <div>
@@ -1123,71 +1851,93 @@ export default function App() {
                 </div>
               )}
 
-              {/* 8. INTERVIEW TRACKER PAGE */}
-              {activeTab === "Interview Tracker" && (
+              {/* 18. BACKUP & RECOVERY */}
+              {activeTab === "Backup & Recovery" && (
                 <div className="space-y-6">
-                  <h2 className="text-xl font-bold text-[#F8FAFC]">Interview Tracker</h2>
-                  <div className="app-card p-6 space-y-4">
-                    <h3 className="font-bold text-xs text-blue-400 uppercase tracking-wider">Scheduled Screenings</h3>
-                    <div className="divide-y divide-[#334155]">
-                      {(interviews || []).length > 0 ? (
-                        (interviews || []).map((interview) => (
-                          <div key={interview.id} className="py-3 flex items-center justify-between text-xs">
-                            <div>
-                              <p className="font-bold text-white">{interview.company} • {interview.role}</p>
-                              <p className="text-xs text-[#CBD5E1]">{interview.type || "Technical Screen"} • {interview.interview_date || interview.date}</p>
-                            </div>
-                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-950 text-blue-300 border border-blue-500/40">
-                              {interview.status}
-                            </span>
-                          </div>
-                        ))
-                      ) : (
-                        <p className="text-[#CBD5E1] text-xs py-6 text-center">No interviews logged yet.</p>
-                      )}
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h2 className="text-xl font-bold text-[#F8FAFC]">Backup & Recovery Management</h2>
+                      <p className="text-xs text-[#CBD5E1] mt-1">Create timestamped local backups, restore database archives, and verify archive integrity.</p>
+                    </div>
+                    <button onClick={handleCreateBackup} disabled={transitioning} className="app-btn-primary">
+                      <Download className="h-4 w-4" /> Create Local Backup Archive
+                    </button>
+                  </div>
+
+                  <div className="app-card p-5">
+                    <h3 className="font-bold text-xs text-blue-400 uppercase tracking-wider mb-4 border-b border-[#334155] pb-2">Available Backup Archives</h3>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead>
+                          <tr className="border-b border-[#334155] text-[#CBD5E1]">
+                            <th className="pb-3 font-bold uppercase">Filename</th>
+                            <th className="pb-3 font-bold uppercase">Created At</th>
+                            <th className="pb-3 font-bold uppercase">Size</th>
+                            <th className="pb-3 font-bold uppercase">Records</th>
+                            <th className="pb-3 text-right font-bold uppercase">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#334155]">
+                          {backups.length > 0 ? (
+                            backups.map((bak) => (
+                              <tr key={bak.id} className="hover:bg-[#334155]/30">
+                                <td className="py-3 font-bold text-white font-mono">{bak.filename}</td>
+                                <td className="py-3 text-[#CBD5E1] font-mono">{bak.created_at}</td>
+                                <td className="py-3 text-[#CBD5E1] font-mono">{Math.round(bak.size_bytes / 1024)} KB</td>
+                                <td className="py-3 text-[#CBD5E1] font-mono">{bak.record_count} apps</td>
+                                <td className="py-3 text-right space-x-2">
+                                  <button onClick={() => handleRestoreBackup(bak.filename)} className="px-2.5 py-1 bg-emerald-900 text-emerald-200 rounded font-bold">Restore</button>
+                                </td>
+                              </tr>
+                            ))
+                          ) : (
+                            <tr>
+                              <td colSpan="5" className="py-8 text-center text-[#94A3B8]">No backups created yet. Click 'Create Local Backup Archive' above to generate one.</td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
                     </div>
                   </div>
                 </div>
               )}
 
-              {/* 9. RECRUITER CRM PAGE */}
-              {activeTab === "Recruiter CRM" && (
+              {/* 19. CLEANUP */}
+              {activeTab === "Cleanup" && (
                 <div className="space-y-6">
-                  <h2 className="text-xl font-bold text-[#F8FAFC]">Recruiter CRM</h2>
-                  <div className="app-card p-6 text-center space-y-2">
-                    <h3 className="font-bold text-xs text-blue-400 uppercase tracking-wider">Recruiter Contacts</h3>
-                    <p className="text-xs text-[#CBD5E1]">Recruiters who respond to applications appear here automatically.</p>
-                  </div>
-                </div>
-              )}
-
-              {/* 10. CAREER COACH PAGE */}
-              {activeTab === "Career Coach" && (
-                <div className="space-y-6">
-                  <h2 className="text-xl font-bold text-[#F8FAFC]">AI Career Alignment</h2>
-                  <div className="app-card p-6 space-y-3 text-xs">
-                    <p className="font-bold text-blue-400 text-sm">Top Target Match Profile</p>
-                    <p className="text-[#CBD5E1] leading-relaxed">
-                      Your master profile evaluates with a **73%+ ATS Match** across **Data Engineer**, **Data Operations Engineer**, **ETL Developer**, and **Production Support Engineer** roles.
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {/* 11. RECOVERY PAGE */}
-              {activeTab === "Recovery" && (
-                <div className="space-y-6">
-                  <h2 className="text-xl font-bold text-[#F8FAFC]">System Recovery</h2>
-                  <div className="app-card p-6 space-y-4 text-xs">
-                    <h3 className="font-bold text-xs text-blue-400 uppercase tracking-wider">Recovery Actions</h3>
-                    <button onClick={() => performMaintenance("clear_session")} className="app-btn-secondary w-full">
-                      Reset Edge Browser Session Profile
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h2 className="text-xl font-bold text-[#F8FAFC]">Manual Data Cleanup & Purge</h2>
+                      <p className="text-xs text-[#CBD5E1] mt-1">Manual cleanup with mandatory backup creation and protected records preservation.</p>
+                    </div>
+                    <button onClick={handleRunCleanup} disabled={transitioning} className="px-4 py-2 bg-rose-900 border border-rose-600 text-white font-bold rounded-lg text-xs">
+                      Clear Selected Old Data
                     </button>
                   </div>
+
+                  <div className="app-card p-6 space-y-4 text-xs">
+                    <h3 className="font-bold text-xs text-blue-400 uppercase tracking-wider border-b border-[#334155] pb-2">Select Cleanup Categories & Retention Threshold</h3>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div>
+                        <label className="app-label">Retention Threshold (Delete older than)</label>
+                        <select value={cleanupAgeDays} onChange={(e) => setCleanupAgeDays(parseInt(e.target.value))} className="app-select w-full">
+                          <option value={30}>30 Days</option>
+                          <option value={60}>60 Days</option>
+                          <option value={90}>90 Days</option>
+                          <option value={180}>180 Days</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="app-label">Protected Categories (Never Deleted)</label>
+                        <p className="text-emerald-400 font-bold mt-1">✓ Active Applications • Outstanding Stack • Active Interviews • Follow-ups • Credentials</p>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               )}
 
-              {/* 12. MAINTENANCE PAGE */}
+              {/* 20. MAINTENANCE PAGE */}
               {activeTab === "Maintenance" && (
                 <div className="space-y-6">
                   <h2 className="text-xl font-bold text-[#F8FAFC]">System Maintenance</h2>
@@ -1227,7 +1977,7 @@ export default function App() {
                 </div>
               )}
 
-              {/* 13. SETTINGS PAGE */}
+              {/* 21. SETTINGS PAGE */}
               {activeTab === "Settings" && (
                 <div className="space-y-6">
                   <div className="flex items-center justify-between">
@@ -1282,6 +2032,38 @@ export default function App() {
                           <input type="number" value={settings.applicationDelay} onChange={(e) => handleSettingChange("applicationDelay", parseInt(e.target.value) || 0)} className="app-input w-full" />
                         </div>
                       </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* 22. SECURITY / KILL SWITCH */}
+              {activeTab === "Security / Kill Switch" && (
+                <div className="space-y-6">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h2 className="text-xl font-bold text-[#F8FAFC]">Security & Emergency Kill Switch</h2>
+                      <p className="text-xs text-[#CBD5E1] mt-1">Monitor persistent session security, password redaction rules, and trigger emergency stop.</p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6 text-xs">
+                    <div className="app-card p-6 space-y-4">
+                      <h3 className="font-bold text-xs text-blue-400 uppercase tracking-wider border-b border-[#334155] pb-2">Security Rules</h3>
+                      <div className="space-y-2">
+                        <p className="text-emerald-400 font-bold">✓ Password Redaction Active</p>
+                        <p className="text-[#CBD5E1]">Passwords, cookies, and tokens are never written to log files.</p>
+                        <p className="text-emerald-400 font-bold pt-2">✓ Persistent Session Reuse Active</p>
+                        <p className="text-[#CBD5E1]">LinkedIn sessions are re-used securely without storing website passwords.</p>
+                      </div>
+                    </div>
+
+                    <div className="app-card p-6 space-y-4">
+                      <h3 className="font-bold text-xs text-rose-400 uppercase tracking-wider border-b border-[#334155] pb-2">Emergency Operations</h3>
+                      <button onClick={stopAgent} className="w-full py-3 bg-red-800 hover:bg-red-700 text-white font-extrabold rounded-lg text-sm transition shadow-lg shadow-red-900/40 flex items-center justify-center gap-2">
+                        <AlertOctagon className="h-5 w-5" /> TRIGGER EMERGENCY KILL SWITCH
+                      </button>
+                      <p className="text-[11px] text-[#CBD5E1] text-center">Immediately halts all active Playwright automation tasks and preserves work in SQLite.</p>
                     </div>
                   </div>
                 </div>

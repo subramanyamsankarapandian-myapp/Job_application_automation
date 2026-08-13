@@ -38,6 +38,8 @@ class TestBrowserManager(unittest.TestCase):
         class DummyPage:
             def __init__(self):
                 self.url = "https://www.linkedin.com/login"
+            def on(self, event, handler):
+                pass
             async def goto(self, url, wait_until=None, timeout=None):
                 pass
         
