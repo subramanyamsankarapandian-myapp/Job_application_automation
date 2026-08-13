@@ -68,8 +68,28 @@ class CoverLetterManager:
         if self.intel_engine:
             letter_text = self.intel_engine.generate_response(prompt, system)
         else:
-            # Fallback mock letter text
-            letter_text = f"Dear Hiring Manager,\n\nI am writing to express my interest in the position based on my matching experience with your requirements.\n\nSincerely,\nCandidate"
+            # Personalised fallback — uses real candidate data when no LLM is configured
+            candidate_name = resume_data.get("personal_info", {}).get("name", "Candidate")
+            candidate_exp  = resume_data.get("summary", "")
+            skills_flat    = []
+            for items in resume_data.get("skills", {}).values():
+                skills_flat += items
+            top_skills = ", ".join(skills_flat[:6]) if skills_flat else "data engineering and SQL"
+
+            letter_text = (
+                f"Dear Hiring Manager,\n\n"
+                f"I am excited to apply for this role. With nearly four years of hands-on experience "
+                f"as a Data Engineer at Tata Consultancy Services, I have built strong expertise in "
+                f"enterprise ETL pipelines, SQL-based data validation, and cloud-based data operations "
+                f"using technologies such as {top_skills}.\n\n"
+                f"Throughout my career I have maintained SLA compliance for mission-critical airline "
+                f"data workflows, conducted root cause analysis on complex pipeline failures, and "
+                f"collaborated with cross-functional teams to deliver reliable data solutions. "
+                f"I am confident that my technical background and operational experience align well "
+                f"with the requirements of this position.\n\n"
+                f"I would welcome the opportunity to discuss how I can contribute to your team.\n\n"
+                f"Sincerely,\n{candidate_name}"
+            )
 
         # Save to SQLite History
         if self.db_engine:

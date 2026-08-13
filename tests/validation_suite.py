@@ -23,6 +23,14 @@ import question_engine
 def test_resume_parser():
     print("Test 1: Validating Resume Parsing...")
     resume_path = "storage/input/resume.pdf"
+    fallback_resume = "storage/input/Subramanyam_Sankarapandian_Resume.pdf"
+    if not os.path.exists(resume_path) and os.path.exists(fallback_resume):
+        import shutil
+        try:
+            shutil.copyfile(fallback_resume, resume_path)
+        except Exception:
+            resume_path = fallback_resume
+
     if not os.path.exists(resume_path):
         print("  [FAIL] input/resume.pdf does not exist. Cannot test parser.")
         return False
@@ -294,12 +302,18 @@ class MockLocator:
         return 1 if self.visible else 0
     def nth(self, idx):
         return self
+    async def click(self, *args, **kwargs):
+        pass
 
 class MockPage:
     def __init__(self):
         self.url = "https://linkedin.com"
     def locator(self, selector):
         return MockLocator(visible=False)
+    async def evaluate(self, script, *args, **kwargs):
+        return None
+    async def wait_for_timeout(self, timeout):
+        pass
 
 def test_overlay_mock():
     print("\nTest 9: Validating Asynchronous Overlay Handler unit test...")
@@ -481,6 +495,67 @@ def test_word_com_leak_prevention():
         print(f"  [FAIL] Test 12 encountered exception: {e}")
         return False
 
+def test_profile_persistence():
+    print("\nTest 13: Validating Candidate Profile Persistence (EDIT -> SAVE -> DB -> JSON -> RELOAD)...")
+    try:
+        import dashboard
+        db.init_db()
+        
+        # 1. Fetch current profile
+        original = db.get_profile('default') or {}
+        
+        # 2. Mutate fields to test complete save lifecycle
+        test_update = {
+            "name": "SUBRAMANYAM SANKARAPANDIAN",
+            "email": "subramanyamsankarapandian@gmail.com",
+            "phone": "6382210927",
+            "location": "Chennai, Tamil Nadu",
+            "current_company": "Tata Consultancy Services",
+            "official_designation": "System Engineer",
+            "joined_date": "2022-07-07",
+            "experience": "4+ years",
+            "current_ctc": "450000",
+            "expected_ctc": "700000-1000000",
+            "notice_period": "30 Days",
+            "gpa": "7.89",
+            "work_authorization": "Yes",
+            "visa_sponsorship_required": "No",
+            "willing_to_relocate": "No",
+            "remote_work": "Yes",
+            "hybrid_work": "Yes",
+            "driving_license": "Yes",
+            "security_clearance": "Never had one",
+            "preferred_work_model": "Any"
+        }
+        
+        # Save to DB
+        flat = dashboard.flatten_profile_for_db(test_update)
+        db.save_profile(flat, 'default')
+        
+        # Sync to profile.json and resume_data.json
+        saved_db = db.get_profile('default')
+        dashboard.sync_profile_to_json(saved_db)
+        
+        # Format for UI
+        formatted = dashboard.format_profile_for_ui(saved_db)
+        
+        # Verify fields match authoritatively
+        if formatted["personal_info"]["name"] != "SUBRAMANYAM SANKARAPANDIAN":
+            print(f"  [FAIL] Name mismatch. Expected 'SUBRAMANYAM SANKARAPANDIAN', got: '{formatted['personal_info']['name']}'")
+            return False
+        if str(formatted["current_ctc"]) != "450000":
+            print(f"  [FAIL] Current CTC mismatch. Expected '450000', got: '{formatted['current_ctc']}'")
+            return False
+        if str(formatted["official_designation"]) != "System Engineer":
+            print(f"  [FAIL] Designation mismatch. Expected 'System Engineer', got: '{formatted['official_designation']}'")
+            return False
+            
+        print("  [ OK ] Candidate Profile Persistence verified across DB, JSON, and UI formatter.")
+        return True
+    except Exception as e:
+        print(f"  [FAIL] Test 13 encountered exception: {e}")
+        return False
+
 def run_tests():
     print("="*60)
     print("PRODUCTION-GRADE VALIDATION SUITE RUNNER V3")
@@ -501,12 +576,13 @@ def run_tests():
     t10 = test_new_stability_features()
     t11 = test_user_field_polling()
     t12 = test_word_com_leak_prevention()
+    t13 = test_profile_persistence()
     
     duration = time.time() - start_t
     print("\n" + "="*60)
     print("TEST SUITE SUMMARY")
     print("="*60)
-    overall = "SUCCESS" if (t1 and t2 and t3 and t4 and t5 and t6 and t7 and t8 and t9 and t10 and t11 and t12) else "FAILED"
+    overall = "SUCCESS" if (t1 and t2 and t3 and t4 and t5 and t6 and t7 and t8 and t9 and t10 and t11 and t12 and t13) else "FAILED"
     print(f"Overall Result: {overall} (Executed in {duration:.2f} seconds)")
     print(f"  - Test 1 (Resume Parsing):       {'PASS' if t1 else 'FAIL'}")
     print(f"  - Test 2 (Experience Calculator):{'PASS' if t2 else 'FAIL'}")
@@ -520,9 +596,10 @@ def run_tests():
     print(f"  - Test 10 (Stability Features):  {'PASS' if t10 else 'FAIL'}")
     print(f"  - Test 11 (User Field Polling):  {'PASS' if t11 else 'FAIL'}")
     print(f"  - Test 12 (Word COM Cleanups):   {'PASS' if t12 else 'FAIL'}")
+    print(f"  - Test 13 (Profile Persistence): {'PASS' if t13 else 'FAIL'}")
     print("="*60)
     
-    return t1 and t2 and t3 and t4 and t5 and t6 and t7 and t8 and t9 and t10 and t11 and t12
+    return t1 and t2 and t3 and t4 and t5 and t6 and t7 and t8 and t9 and t10 and t11 and t12 and t13
 
 if __name__ == "__main__":
     run_tests()

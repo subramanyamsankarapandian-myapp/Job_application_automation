@@ -13,8 +13,10 @@ def answer_question(question_text, profile, resume_data, exp_years=4):
             try:
                 with open("input/resume_data.json", "r", encoding="utf-8") as f:
                     resume_data = json.load(f)
-            except Exception:
-                pass
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                raise e
                 
     # Calculate experience dynamically if we got loaded resume_data but default exp_years
     if isinstance(resume_data, dict) and "experience" in resume_data and exp_years == 4:
@@ -22,8 +24,10 @@ def answer_question(question_text, profile, resume_data, exp_years=4):
             import resume_parser
             years, months, years_down = resume_parser.calculate_experience_duration(resume_data["experience"])
             exp_years = years_down
-        except Exception:
-            pass
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            raise e
 
     q_norm = normalize_text(question_text)
     custom = profile.get("custom_answers", {})

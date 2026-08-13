@@ -1,6 +1,6 @@
 import asyncio
 import os
-import ats.generic_filler as generic_filler
+import engine.ats.generic_filler as generic_filler
 
 async def apply(page, job_details, candidate_profile, resume_pdf_path, cover_letter_pdf_path):
     print(f"Applying to Taleo job: {job_details['title']} at {job_details['company']}")

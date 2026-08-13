@@ -9,6 +9,9 @@ _cached_stats = None
 _cached_mtime = 0
 
 def get_connection():
+    db_dir = os.path.dirname(DB_PATH)
+    if db_dir:
+        os.makedirs(db_dir, exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
     try:
         conn.execute("PRAGMA journal_mode=WAL")
@@ -150,6 +153,119 @@ def init_db():
     )
     """)
     conn.commit()
+
+    # Ensure user_profiles table exists and has all required columns
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS user_profiles (
+        profile_name TEXT PRIMARY KEY,
+        name TEXT,
+        email TEXT,
+        phone TEXT,
+        linkedin TEXT,
+        github TEXT,
+        portfolio TEXT,
+        current_company TEXT,
+        official_designation TEXT,
+        joined_date TEXT,
+        experience TEXT,
+        location TEXT,
+        skills TEXT,
+        resume_path TEXT,
+        cover_letter_template TEXT,
+        preferred_roles TEXT,
+        preferred_locations TEXT,
+        salary TEXT,
+        notice_period TEXT,
+        visa TEXT,
+        work_authorization TEXT,
+        gpa TEXT,
+        custom_answers TEXT,
+        minimum_match_score INTEGER DEFAULT 70,
+        review_mode INTEGER DEFAULT 0,
+        company_blacklist TEXT,
+        company_priority_list TEXT,
+        willing_to_relocate INTEGER DEFAULT 0,
+        remote_work INTEGER DEFAULT 1,
+        availability TEXT,
+        travel_percentage TEXT,
+        security_clearance TEXT,
+        languages TEXT,
+        preferred_work_model TEXT,
+        current_ctc TEXT
+    )
+    """)
+    conn.commit()
+
+    # Safely alter table if any profile columns are missing in legacy DBs
+    expected_profile_cols = [
+        "name", "email", "phone", "linkedin", "github", "portfolio",
+        "current_company", "official_designation", "joined_date", "experience",
+        "location", "skills", "resume_path", "cover_letter_template", "preferred_roles",
+        "preferred_locations", "salary", "notice_period", "visa", "work_authorization",
+        "gpa", "custom_answers", "minimum_match_score", "review_mode", "company_blacklist",
+        "company_priority_list", "willing_to_relocate", "remote_work", "availability",
+        "travel_percentage", "security_clearance", "languages", "preferred_work_model",
+        "current_ctc"
+    ]
+    for col_name in expected_profile_cols:
+        try:
+            cursor.execute(f"SELECT `{col_name}` FROM user_profiles LIMIT 1")
+        except sqlite3.OperationalError:
+            try:
+                cursor.execute(f"ALTER TABLE user_profiles ADD COLUMN `{col_name}` TEXT")
+                conn.commit()
+            except Exception as _e:
+                print(f"Failed to add `{col_name}` column: {_e}")
+
+    # Insert default profile row if empty
+    cursor.execute("SELECT COUNT(*) FROM user_profiles")
+    if cursor.fetchone()[0] == 0:
+        cursor.execute("""
+        INSERT INTO user_profiles (
+            profile_name, name, email, phone, location, linkedin, github, portfolio,
+            current_company, official_designation, joined_date, experience, skills,
+            preferred_roles, preferred_locations, minimum_match_score, review_mode,
+            company_blacklist, company_priority_list, work_authorization, visa,
+            willing_to_relocate, remote_work, notice_period, salary, gpa,
+            availability, travel_percentage, security_clearance, languages, preferred_work_model,
+            custom_answers, current_ctc
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            'default',
+            'SUBRAMANYAM SANKARAPANDIAN',
+            'subramanyamsankarapandian@gmail.com',
+            '6382210927',
+            'Chennai, Tamil Nadu',
+            'https://www.linkedin.com/in/subramanyam-sankarapandian-79a87b360/',
+            '',
+            '',
+            'Tata Consultancy Services',
+            'System Engineer',
+            '2022-07-07',
+            '4+ years',
+            'Oracle SQL, Teradata, MySQL, Snowflake, Informatica, Apache Airflow, Control-M, Python, Shell Scripting, AWS, Power BI, ServiceNow, Splunk, IBM MQ',
+            '["Data Engineer", "Data Operations Engineer", "ETL Developer", "Production Support Engineer"]',
+            '["Chennai", "Remote", "Bangalore", "Hyderabad", "Pune"]',
+            70,
+            1,
+            '[]',
+            '[]',
+            'Yes',
+            'No',
+            0,
+            1,
+            '30 Days',
+            '700000-1000000',
+            '7.89',
+            '30 Days',
+            '100%',
+            'Never had one',
+            '["English", "Tamil"]',
+            'Any',
+            '{"notice": "30 days", "current ctc": "450000", "expected ctc": "700000-1000000", "gpa": "7.89", "driving": "yes", "license": "yes", "travel": "100%", "clearance": "no", "security": "no"}',
+            '450000'
+        ))
+        conn.commit()
     
     # Create state_transitions table for tracking historical state machine steps
     cursor.execute("""
@@ -519,5 +635,118 @@ def get_audit_logs():
     rows = [dict(r) for r in cursor.fetchall()]
     conn.close()
     return rows
+
+def clear_dashboard_stats():
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM applications")
+    cursor.execute("DELETE FROM state_transitions")
+    cursor.execute("DELETE FROM cover_letter_history")
+    cursor.execute("DELETE FROM profile_metrics")
+    conn.commit()
+    conn.close()
+
+def clear_queue():
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM applications WHERE status IN ('Pending Review', 'Queued', 'STARTING', 'Running')")
+    conn.commit()
+    conn.close()
+
+def factory_reset():
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM applications")
+    cursor.execute("DELETE FROM state_transitions")
+    cursor.execute("DELETE FROM cover_letter_history")
+    cursor.execute("DELETE FROM profile_metrics")
+    cursor.execute("DELETE FROM interviews")
+    cursor.execute("DELETE FROM audit_logs")
+    cursor.execute("DELETE FROM ai_usage_logs")
+    cursor.execute("DELETE FROM duplicate_protection")
+    conn.commit()
+    conn.close()
+
+
+def get_today_easy_success_count():
+    conn = get_connection()
+    cursor = conn.cursor()
+    date_str = datetime.date.today().isoformat()
+    cursor.execute("""
+        SELECT COUNT(*) FROM applications 
+        WHERE date = ? AND status = 'SUCCESS' 
+          AND (application_type = 'Easy Apply' OR easy_apply = 'Yes')
+    """, (date_str,))
+    count = cursor.fetchone()[0] or 0
+    conn.close()
+    return count
+
+
+def get_today_external_success_count():
+    conn = get_connection()
+    cursor = conn.cursor()
+    date_str = datetime.date.today().isoformat()
+    cursor.execute("""
+        SELECT COUNT(*) FROM applications 
+        WHERE date = ? AND status = 'SUCCESS' 
+          AND (application_type = 'External Apply' OR external_apply = 'Yes')
+    """, (date_str,))
+    count = cursor.fetchone()[0] or 0
+    conn.close()
+    return count
+
+
+def get_profile(profile_name='default'):
+    conn = get_connection()
+    conn.row_factory = sqlite3.Row
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM user_profiles WHERE profile_name = ?", (profile_name,))
+    row = cursor.fetchone()
+    conn.close()
+    if row:
+        return dict(row)
+    return None
+
+
+def save_profile(profile_dict, profile_name='default'):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    # Ensure profile row exists before updating
+    cursor.execute("SELECT COUNT(*) FROM user_profiles WHERE profile_name = ?", (profile_name,))
+    if cursor.fetchone()[0] == 0:
+        cursor.execute("INSERT INTO user_profiles (profile_name) VALUES (?)", (profile_name,))
+        conn.commit()
+    
+    fields = [
+        "name", "email", "phone", "linkedin", "github", "portfolio",
+        "current_company", "official_designation", "joined_date", "experience", "location", "skills",
+        "resume_path", "cover_letter_template", "preferred_roles", "preferred_locations",
+        "salary", "notice_period", "visa", "work_authorization", "gpa",
+        "custom_answers", "minimum_match_score", "review_mode", "company_blacklist",
+        "company_priority_list", "willing_to_relocate", "remote_work", "availability",
+        "travel_percentage", "security_clearance", "languages", "preferred_work_model",
+        "current_ctc"
+    ]
+    
+    profile_dict["profile_name"] = profile_name
+    
+    sets = []
+    vals = []
+    for field in fields:
+        if field in profile_dict:
+            sets.append(f"{field} = ?")
+            val = profile_dict[field]
+            if isinstance(val, (list, dict)):
+                val = json.dumps(val)
+            vals.append(val)
+            
+    if sets:
+        vals.append(profile_name)
+        query = f"UPDATE user_profiles SET {', '.join(sets)} WHERE profile_name = ?"
+        cursor.execute(query, tuple(vals))
+        conn.commit()
+    conn.close()
+
 
 

@@ -1,54 +1,62 @@
 {
-  "personal_info": {
-    "name": "SUBRAMANYAM SANKARAPANDIAN",
-    "email": "subramanyamsankarapandian@gmail.com",
-    "phone": "6382210927",
-    "location": "Chennai, TN",
-    "linkedin": "https://www.linkedin.com/in/subramanyamsankarapandian",
-    "github": "https://github.com/subramanyamsankarapandian",
-    "portfolio": "https://subramanyam-sankarapandian.github.io"
-  },
-  "preferred_roles": [
-    "Data Engineer"
-  ],
-  "preferred_locations": [
-    "Chennai",
-    "Remote"
-  ],
-  "minimum_match_score": 70,
-  "review_mode": false,
-  "company_blacklist": [],
-  "company_priority_list": [],
-  "work_authorization": "Yes",
-  "visa_sponsorship_required": "No",
-  "willing_to_relocate": true,
-  "remote_work": true,
-  "notice_period": "30 Days",
-  "current_ctc": "600000",
-  "expected_ctc": "1000000",
-  "current_location": "Chennai, TN",
-  "driving_license": "Yes",
-  "availability": "30 Days",
-  "travel_percentage": "10%",
-  "security_clearance": "No",
-  "languages": [
-    "English",
-    "Tamil"
-  ],
-  "preferred_work_model": "Remote",
-  "gpa": "8.5",
-  "reason_for_leaving": "Seeking career growth and alignment with data engineering opportunities.",
-  "career_gap": "Dedicated time to full-time advanced skills development and personal project work.",
-  "default_ats_password": "AutoPass123!@#",
-  "custom_answers": {
-    "notice": "30 days",
-    "current ctc": "600000",
-    "expected ctc": "1000000",
-    "gpa": "8.5",
-    "driving": "yes",
-    "license": "yes",
-    "travel": "10%",
-    "clearance": "no",
-    "security": "no"
-  }
+    "personal_info": {
+        "name": "SUBRAMANYAM SANKARAPANDIAN",
+        "email": "subramanyamsankarapandian@gmail.com",
+        "phone": "6382210927",
+        "location": "Chennai, Tamil Nadu",
+        "linkedin": "https://www.linkedin.com/in/subramanyamsankarapandian",
+        "github": "https://github.com/subramanyamsankarapandian",
+        "portfolio": "https://subramanyam-sankarapandian.github.io"
+    },
+    "current_employment": {
+        "company": "Tata Consultancy Services",
+        "official_designation": "System Engineer",
+        "experience_years": 4.1,
+        "experience_label": "4+ years",
+        "joined_date": "2022-07-07"
+    },
+    "preferred_roles": [
+        "Data Engineer"
+    ],
+    "preferred_locations": [
+        "Chennai",
+        "Remote"
+    ],
+    "minimum_match_score": 70,
+    "review_mode": false,
+    "company_blacklist": [],
+    "company_priority_list": [],
+    "work_authorization": "Yes",
+    "visa_sponsorship_required": "No",
+    "willing_to_relocate": true,
+    "remote_work": true,
+    "hybrid_work": "Yes",
+    "early_joining": "Yes",
+    "notice_period": "30 Days",
+    "current_ctc": "450000",
+    "expected_ctc": "700000-1000000",
+    "current_location": "Chennai, Tamil Nadu",
+    "driving_license": "Yes",
+    "availability": "30 Days",
+    "travel_percentage": "10%",
+    "security_clearance": "Never had one",
+    "languages": [
+        "English",
+        "Tamil"
+    ],
+    "preferred_work_model": "Any",
+    "gpa": "7.89",
+    "custom_answers": {
+        "notice": "30 days",
+        "current ctc": "600000",
+        "expected ctc": "1000000",
+        "gpa": "8.5",
+        "driving": "yes",
+        "license": "yes",
+        "travel": "10%",
+        "clearance": "no",
+        "security": "no"
+    },
+    "reason_for_leaving": "Seeking career growth, better compensation, and opportunities aligned with data engineering, data operations, production support, and IT operations experience.",
+    "default_ats_password": ""
 }

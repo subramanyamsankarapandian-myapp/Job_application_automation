@@ -14,7 +14,7 @@ import subprocess
 import time
 
 # Kill existing Edge instances first to release port and profile locks
-subprocess.run(["taskkill", "/F", "/IM", "msedge.exe"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+pass
 time.sleep(1)
 
 edge_path = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"

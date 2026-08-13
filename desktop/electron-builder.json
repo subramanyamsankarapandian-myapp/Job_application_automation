@@ -6,7 +6,7 @@
   },
   "win": {
     "target": "nsis",
-    "icon": "assets/icons/icon.ico"
+    "icon": "../assets/icons/icon.ico"
   },
   "nsis": {
     "oneClick": false,
@@ -18,7 +18,27 @@
   "files": [
     "dist/**/*",
     "main.cjs",
-    "package.json",
-    "assets/**/*"
+    "package.json"
+  ],
+  "extraResources": [
+    {
+      "from": "../dist/dashboard",
+      "to": "dashboard",
+      "filter": ["**/*"]
+    },
+    {
+      "from": "../assets",
+      "to": "assets",
+      "filter": ["**/*"]
+    },
+    {
+      "from": "../storage",
+      "to": "storage",
+      "filter": [
+        "config.json",
+        "input/profile.json",
+        "input/resume_data.json"
+      ]
+    }
   ]
 }

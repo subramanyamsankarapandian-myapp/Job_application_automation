@@ -213,7 +213,7 @@ def tailor_resume_data(resume_data, jd_text):
 
     return tailored_summary, tailored_skills, tailored_experience, tailored_projects, len(matched_skills), len(all_skills)
 
-def build_docx_resume(personal_info, summary, skills, experience, projects, education, awards, output_docx_path):
+def build_docx_resume(personal_info, summary, skills, experience, projects, education, awards, output_docx_path, certifications=None):
     doc = docx.Document()
     
     # Page setup - 0.75-inch margins for compact, professional look
@@ -324,7 +324,19 @@ def build_docx_resume(personal_info, summary, skills, experience, projects, educ
             run_award = p_award.add_run(award)
             set_font(run_award, size_pt=9.5)
 
+    # Section: Certifications
+    if certifications:
+        add_section_header(doc, "Certifications")
+        for cert in certifications:
+            cert_text = f"{cert.get('name', '')} \u2013 {cert.get('issuer', '')} ({cert.get('year', '')})"
+            p_cert = doc.add_paragraph(style='List Bullet')
+            p_cert.paragraph_format.space_after = Pt(2)
+            p_cert.paragraph_format.left_indent = Inches(0.4)
+            run_cert = p_cert.add_run(cert_text)
+            set_font(run_cert, size_pt=9.5)
+
     doc.save(output_docx_path)
+
 
 def convert_docx_to_pdf(docx_path, pdf_path):
     print(f"Converting {docx_path} to PDF via Word COM...")
@@ -366,6 +378,20 @@ def generate_tailored_resume(resume_data, jd_text, company_name, role_name):
     output_dir = os.path.join("output", "generated_resumes")
     os.makedirs(output_dir, exist_ok=True)
     
+    # Check if authoritative storage/input/profile.json has updated personal info
+    try:
+        if os.path.exists("storage/input/profile.json"):
+            with open("storage/input/profile.json", "r", encoding="utf-8") as _pf:
+                _pjson = json.load(_pf)
+                if "personal_info" in _pjson and isinstance(_pjson["personal_info"], dict):
+                    if "personal_info" not in resume_data:
+                        resume_data["personal_info"] = {}
+                    for k, v in _pjson["personal_info"].items():
+                        if v:
+                            resume_data["personal_info"][k] = v
+    except Exception:
+        pass
+
     # Sanitize file names
     safe_company = re.sub(r'[^a-zA-Z0-9_]', '', company_name.replace(" ", "_"))
     safe_role = re.sub(r'[^a-zA-Z0-9_]', '', role_name.replace(" ", "_"))
@@ -389,7 +415,8 @@ def generate_tailored_resume(resume_data, jd_text, company_name, role_name):
         experience=experience,
         projects=projects,
         education=resume_data["education"],
-        awards=resume_data["awards"],
+        awards=resume_data.get("awards", []),
+        certifications=resume_data.get("certifications", []),
         output_docx_path=docx_path
     )
     
@@ -577,6 +604,20 @@ def generate_tailored_cover_letter(resume_data, jd_text, company_name, role_name
     output_dir = os.path.join("output", "generated_resumes")
     os.makedirs(output_dir, exist_ok=True)
     
+    # Check if authoritative storage/input/profile.json has updated personal info
+    try:
+        if os.path.exists("storage/input/profile.json"):
+            with open("storage/input/profile.json", "r", encoding="utf-8") as _pf:
+                _pjson = json.load(_pf)
+                if "personal_info" in _pjson and isinstance(_pjson["personal_info"], dict):
+                    if "personal_info" not in resume_data:
+                        resume_data["personal_info"] = {}
+                    for k, v in _pjson["personal_info"].items():
+                        if v:
+                            resume_data["personal_info"][k] = v
+    except Exception:
+        pass
+
     # Sanitize file names
     safe_company = re.sub(r'[^a-zA-Z0-9_]', '', company_name.replace(" ", "_"))
     safe_role = re.sub(r'[^a-zA-Z0-9_]', '', role_name.replace(" ", "_"))

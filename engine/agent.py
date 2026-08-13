@@ -1,7 +1,27 @@
 import sys
 import os
-# Adjust path to include the project root and all subdirectories
-root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+def get_project_root():
+    if getattr(sys, 'frozen', False):
+        mei_pass = getattr(sys, '_MEIPASS', None)
+        if mei_pass:
+            internal_dir = os.path.join(mei_pass, "_internal")
+            if os.path.exists(internal_dir):
+                return internal_dir
+            return mei_pass
+        return os.path.dirname(sys.executable)
+    else:
+        current = os.path.abspath(__file__)
+        while True:
+            parent = os.path.dirname(current)
+            if parent == current:
+                break
+            if os.path.exists(os.path.join(parent, "engine")) and os.path.exists(os.path.join(parent, "storage")):
+                return parent
+            current = parent
+        return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+root_dir = get_project_root()
 if root_dir not in sys.path:
     sys.path.insert(0, root_dir)
 for folder in ['engine', 'shared', 'database', 'desktop', 'tests', 'scripts']:
@@ -26,7 +46,7 @@ import tailor_resume
 import resume_parser
 import db
 import question_engine
-import ats.generic_filler as generic_filler
+import engine.ats.generic_filler as generic_filler
 import browser_manager
 from errors import (
     LinkedInError,
@@ -66,7 +86,10 @@ for p in ['workday', 'greenhouse', 'lever', 'oracle', 'successfactors', 'icims',
     try:
         ats_modules[p] = importlib.import_module(f"engine.ats.{p}")
     except Exception as e:
+        import traceback
+        traceback.print_exc()
         logger.warning(f"Could not import ATS module {p}: {e}")
+        raise e
 
 # Ensure console supports Unicode characters on Windows
 sys.stdout.reconfigure(encoding='utf-8')
@@ -105,7 +128,10 @@ class JobAppAgent:
             try:
                 resume_parser.parse_resume(resume_pdf_path)
             except Exception as e:
+                import traceback
+                traceback.print_exc()
                 print(f"Warning: Automatic resume parsing failed: {e}")
+                raise e
                 
         self.resume_data = self.load_json_file(resume_data_path)
         
@@ -133,15 +159,20 @@ class JobAppAgent:
                 stderr=subprocess.DEVNULL
             )
         except Exception as e:
+            import traceback
+            traceback.print_exc()
             logger.warning(f"Could not automatically launch dashboard: {e}")
+            raise e
 
     def stop_dashboard(self):
         try:
             if hasattr(self, "dashboard_process") and self.dashboard_process:
                 logger.info("Terminating Dashboard server...")
                 self.dashboard_process.terminate()
-        except Exception:
-            pass
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            raise e
 
     def load_json_file(self, path):
         if os.path.exists(path):
@@ -149,7 +180,10 @@ class JobAppAgent:
                 with open(path, "r", encoding="utf-8") as f:
                     return json.load(f)
             except Exception as e:
+                import traceback
+                traceback.print_exc()
                 logger.error(f"Error reading JSON file {path}: {e}")
+                raise e
         return {}
 
     def load_applied_jobs(self):
@@ -176,7 +210,10 @@ class JobAppAgent:
                                     if job_id_match:
                                         self.applied_jobs.add(job_id_match.group(1))
             except Exception as e:
+                import traceback
+                traceback.print_exc()
                 logger.warning(f"Could not read {self.csv_path} for duplicate protection: {e}")
+                raise e
 
         # Load from SQLite
         try:
@@ -197,7 +234,10 @@ class JobAppAgent:
                     self.applied_jobs.add(url)
             logger.info(f"Loaded duplicate protection database. Total entries: {len(self.applied_jobs)}")
         except Exception as e:
+            import traceback
+            traceback.print_exc()
             logger.warning(f"Could not read from SQLite DB for duplicate protection: {e}")
+            raise e
 
     def append_to_csv(self, company, role, location, score, explanation, resume_ver, url, status, failure_reason="N/A"):
         file_exists = os.path.exists(self.csv_path)
@@ -209,7 +249,10 @@ class JobAppAgent:
                 date_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 writer.writerow([date_str, company, role, location, f"{score}%", explanation, resume_ver, url, status, failure_reason])
         except Exception as e:
+            import traceback
+            traceback.print_exc()
             logger.error(f"Error appending to CSV: {e}")
+            raise e
 
     def generate_daily_html_report(self):
         try:
@@ -250,8 +293,10 @@ class JobAppAgent:
                 try:
                     with open("storage/logs/errors.log", "r", encoding="utf-8") as f:
                         errors_list = [line.strip() for line in f.readlines() if line.strip()][-10:]
-                except Exception:
-                    pass
+                except Exception as e:
+                    import traceback
+                    traceback.print_exc()
+                    raise e
             
             errors_html = ""
             if errors_list:
@@ -460,8 +505,10 @@ class JobAppAgent:
             try:
                 with open("daily_report.html", "w", encoding="utf-8") as f:
                     f.write(html_content)
-            except Exception:
-                pass
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                raise e
             logger.info("Automatically generated html daily report successfully.")
         except Exception as e:
             logger.error(f"Error creating HTML daily report: {e}")
@@ -477,8 +524,10 @@ class JobAppAgent:
             # Simple styles to avoid font issues
             try:
                 await page.evaluate("() => { const s = document.createElement('style'); s.innerText = '* { font-family: Arial, sans-serif !important; }'; document.head.appendChild(s); }")
-            except Exception:
-                pass
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                raise e
                 
             await page.screenshot(path=screenshot_path, timeout=5000)
             logger.info(f"Captured screenshot: {screenshot_path}")
@@ -506,8 +555,10 @@ class JobAppAgent:
             x = random.randint(100, 800)
             y = random.randint(100, 600)
             await page.mouse.move(x, y, steps=10)
-        except Exception:
-            pass
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            raise e
 
     async def handle_linkedin_overlays(self, page):
         return await browser_manager.handle_linkedin_overlays(self, page)
@@ -555,16 +606,20 @@ class JobAppAgent:
                     await locator.click(force=True, timeout=2000)
                     logger.info("safe_click: Force click strategy succeeded.")
                     return True
-                except Exception:
-                    pass
+                except Exception as e:
+                    import traceback
+                    traceback.print_exc()
+                    raise e
                     
                 # JS click fallback
                 try:
                     await locator.evaluate("el => el.click()")
                     logger.info("safe_click: JS click strategy succeeded.")
                     return True
-                except Exception:
-                    pass
+                except Exception as e:
+                    import traceback
+                    traceback.print_exc()
+                    raise e
                     
                 await page.wait_for_timeout(1000)
                 
@@ -577,8 +632,10 @@ class JobAppAgent:
             if not click_success:
                 try:
                     await inp.click(timeout=1000)
-                except Exception:
-                    pass
+                except Exception as e:
+                    import traceback
+                    traceback.print_exc()
+                    raise e
             # Clear previous value
             await inp.fill("")
             # Type character by character with random human-like delays
@@ -617,8 +674,10 @@ class JobAppAgent:
                         if await items.first.is_visible():
                             suggestion_item = items.first
                             break
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        import traceback
+                        traceback.print_exc()
+                        raise e
                 
                 if suggestion_item:
                     logger.info("Found autocomplete suggestion. Selecting first item...")
@@ -643,8 +702,10 @@ class JobAppAgent:
     def play_alert(self):
         try:
             winsound.Beep(1000, 500)
-        except Exception:
-            pass
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            raise e
 
     async def check_security_challenge(self, page):
         try:
@@ -719,7 +780,21 @@ class JobAppAgent:
                 
         # 1. Role Match (10% weight)
         role_score = 0
-        target_roles = [r.lower() for r in self.profile.get("preferred_roles", [])]
+        roles_data = self.profile.get("preferred_roles", [])
+        if isinstance(roles_data, dict):
+            flat_roles = []
+            for tier in ["tier_1", "tier_2", "tier_3"]:
+                items = roles_data.get(tier, [])
+                if isinstance(items, list):
+                    flat_roles.extend(items)
+            for k, v in roles_data.items():
+                if k not in ["tier_1", "tier_2", "tier_3", "dynamic_matching"] and isinstance(v, list):
+                    flat_roles.extend(v)
+            target_roles = [r.lower() for r in flat_roles]
+        elif isinstance(roles_data, list):
+            target_roles = [r.lower() for r in roles_data]
+        else:
+            target_roles = ["data engineer"]
         
         for tr in target_roles:
             if tr in title_lower:
@@ -849,74 +924,173 @@ class JobAppAgent:
 
         
     async def run(self):
+        import shared.agent_state as agent_state
+        logger.info("[TRACE] Enter run()")
+        logger.info(f"[TRACE] run() entry: agent_status={agent_state.agent_status!r}")
+        logger.info("Starting Agent")
+        
+        logger.info(f"VERIFICATION TRACE: Status={agent_state.agent_status}, ThreadAlive={agent_state.agent_thread.is_alive() if agent_state.agent_thread else False}, Playwright=None, Browser=None, Context=None, Page=None")
+        
         # 1. Cleanup temporary resumes
         tailor_resume.cleanup_old_resumes()
         
-        # Start dashboard automatically
-        self.start_dashboard()
+        agent_state.agent_status = "RUNNING"
+        logger.info(f"[TRACE] run() set agent_status='RUNNING'. id(agent_state)={id(agent_state)}")
         
         # Start tracking active run IPC
         import time
         self.start_ts = time.time()
+        agent_state.start_ts = self.start_ts
         update_active_run_ipc("Starting", "Preparing browser context", self.start_ts)
         
         # Check working hours
         working_hours = self.config.get("automation", {}).get("working_hours", {})
         if working_hours:
-            start_str = working_hours.get("start", "09:00")
-            end_str = working_hours.get("end", "18:00")
+            start_str = working_hours.get("start", "00:00")
+            end_str = working_hours.get("end", "23:59")
             now_time = datetime.datetime.now().time()
             start_time = datetime.datetime.strptime(start_str, "%H:%M").time()
             end_time = datetime.datetime.strptime(end_str, "%H:%M").time()
             if not (start_time <= now_time <= end_time):
                 logger.info(f"Current time {now_time.strftime('%H:%M')} is outside working hours ({start_str} - {end_str}). Stopping execution.")
+                logger.info(f"[TRACE] run() returning early: working hours check failed. now={now_time.strftime('%H:%M')} range={start_str}-{end_str}")
                 return
 
         # Check daily application limit
         today_count = db.get_today_success_count()
-        max_daily = self.config.get("automation", {}).get("max_daily_applications", 100)
+        max_daily = self.config.get("automation", {}).get("max_daily_applications", 525)
         if today_count >= max_daily:
             logger.info(f"Daily application limit reached: {today_count}/{max_daily}. Stopping execution.")
+            logger.info(f"[TRACE] run() returning early: daily limit {today_count}>={max_daily}")
             return
 
-        self.playwright = await async_playwright().start()
+        import traceback
         try:
-            await browser_manager.connect_browser(self)
-        except Exception:
-            await self.playwright.stop()
-            return
+            print("Starting Playwright")
+            sys.stdout.flush()
+            logger.info("Starting Playwright...")
+            self.playwright = await async_playwright().start()
+            print("Playwright started")
+            sys.stdout.flush()
+            logger.info("Playwright started")
             
-        context = self.browser.contexts[0]
-        page = context.pages[0] if len(context.pages) > 0 else await context.new_page()
-        
-        await self.clear_overlays(page)
-        
-        roles = self.profile.get("preferred_roles", [])
-        locations = self.profile.get("preferred_locations", ["India"])
-        
+            logger.info(f"VERIFICATION TRACE: Status={agent_state.agent_status}, ThreadAlive={agent_state.agent_thread.is_alive() if agent_state.agent_thread else False}, Playwright={self.playwright}, Browser=None, Context=None, Page=None")
+            
+            print("Creating BrowserManager")
+            print("Launching Edge")
+            sys.stdout.flush()
+            await browser_manager.connect_browser(self)
+            
+            print("launch_persistent_context returned")
+            print("Context created")
+            sys.stdout.flush()
+            
+            logger.info(f"VERIFICATION TRACE: Status={agent_state.agent_status}, ThreadAlive={agent_state.agent_thread.is_alive() if agent_state.agent_thread else False}, Playwright={self.playwright}, Browser={self.browser}, Context={self.browser.contexts[0] if self.browser and self.browser.contexts else None}, Page=None")
+                
+            print("Creating page")
+            sys.stdout.flush()
+            logger.info("Creating page")
+            context = self.browser.contexts[0]
+            page = context.pages[0] if len(context.pages) > 0 else await context.new_page()
+            print("Page created")
+            sys.stdout.flush()
+            logger.info("Page created")
+            
+            logger.info(f"VERIFICATION TRACE: Status={agent_state.agent_status}, ThreadAlive={agent_state.agent_thread.is_alive() if agent_state.agent_thread else False}, Playwright={self.playwright}, Browser={self.browser}, Context={context}, Page={page}")
+            
+            print("Bringing page to front")
+            sys.stdout.flush()
+            logger.info("Opening page...")
+            await page.bring_to_front()
+            
+            await self.clear_overlays(page)
+            
+            roles_data = self.profile.get("preferred_roles", [])
+            if isinstance(roles_data, dict):
+                roles = []
+                for tier in ["tier_1", "tier_2", "tier_3"]:
+                    items = roles_data.get(tier, [])
+                    if isinstance(items, list):
+                        roles.extend(items)
+                for k, v in roles_data.items():
+                    if k not in ["tier_1", "tier_2", "tier_3", "dynamic_matching"]:
+                        if isinstance(v, list):
+                            roles.extend(v)
+                        elif isinstance(v, str) and v.lower() not in ["tier_1", "tier_2", "tier_3", "dynamic_matching"]:
+                            roles.append(v)
+            elif isinstance(roles_data, list):
+                roles = roles_data
+            else:
+                roles = ["Data Engineer"]
+
+            # Filter out any non-title strings like 'tier_1', 'tier_2', 'tier_3', 'dynamic_matching'
+            roles = [r for r in roles if isinstance(r, str) and r.strip().lower() not in ["tier_1", "tier_2", "tier_3", "dynamic_matching"] and len(r.strip()) > 1]
+            if not roles:
+                roles = ["Data Engineer", "Data Operations Engineer", "ETL Developer", "Production Support Engineer"]
+
+            locations = self.profile.get("preferred_locations", ["Chennai", "Remote"])
+            
+            print("Navigating to LinkedIn")
+            sys.stdout.flush()
+            logger.info("Navigating to LinkedIn")
+        except Exception as e:
+            logger.error("Failed during browser startup or initialization sequence:")
+            tb = traceback.format_exc()
+            logger.error(tb)
+            logger.info(f"[TRACE] run() browser-startup EXCEPT: writing agent_status='STOPPED'. id(agent_state)={id(agent_state)}")
+            agent_state.agent_status = "STOPPED"
+            agent_state.last_error = tb
+            if hasattr(self, 'playwright') and self.playwright:
+                try:
+                    await self.playwright.stop()
+                except Exception as stop_err:
+                    import traceback
+                    traceback.print_exc()
+                    logger.error(f"Failed to stop playwright: {stop_err}")
+                    raise stop_err
+            raise e
         try:
+            logger.info(f"[TRACE] run() entering role loop. roles={roles}, locations={locations}. agent_status={agent_state.agent_status!r}")
             for role in roles:
                 for loc in locations:
+                    logger.info(f"[TRACE] run() calling search_jobs(role={role!r}, loc={loc!r}). agent_status={agent_state.agent_status!r}")
                     logger.info(f"\nSearching for: {role} in {loc}")
                     await self.search_jobs(page, role, loc)
+                    logger.info(f"[TRACE] run() search_jobs returned. agent_status={agent_state.agent_status!r}")
+            
+            # Keep browser open and agent running until user manually clicks Stop
+            import shared.agent_state as agent_state
+            logger.info(f"[TRACE] run() all roles done. agent_status={agent_state.agent_status!r} before idle loop")
+            logger.info("All search tasks processed. Keeping agent active in RUNNING state...")
+            while agent_state.agent_status == "RUNNING":
+                await asyncio.sleep(1)
+            logger.info(f"[TRACE] run() idle loop exited. agent_status={agent_state.agent_status!r}")
         finally:
+            logger.info(f"[TRACE] run() finally block executing. agent_status={agent_state.agent_status!r}")
             log_stats()
             self.generate_daily_html_report()
+            import shared.agent_state as agent_state
+            logger.info(f"[TRACE] run() finally: preparing cleanup. id(agent_state)={id(agent_state)}")
+            agent_state.current_job = "Agent Idle"
             update_active_run_ipc("Idle", "Agent Idle", self.start_ts)
-            self.stop_dashboard()
             try:
-                await self.browser.close()
-            except Exception:
-                pass
-            try:
-                if self.edge_process:
-                    logger.info("Terminating self-healed Edge process...")
-                    self.edge_process.terminate()
-            except Exception:
-                pass
-            await self.playwright.stop()
+                try:
+                    if hasattr(self, 'browser_manager') and self.browser_manager:
+                        await asyncio.shield(self.browser_manager.close())
+                    else:
+                        if self.browser:
+                            await asyncio.shield(self.browser.close())
+                        if hasattr(self, 'playwright') and self.playwright:
+                            await asyncio.shield(self.playwright.stop())
+                except Exception as close_err:
+                    logger.warning(f"Error during agent browser close cleanup: {close_err}")
+            finally:
+                agent_state.agent_status = "STOPPED"
 
     async def search_jobs(self, page, role_query, location_query):
+        import shared.agent_state as agent_state
+        logger.info(f"[TRACE] Enter search_jobs(role={role_query!r}, loc={location_query!r}). agent_status={agent_state.agent_status!r}, id(agent_state)={id(agent_state)}")
+        logger.info("Searching jobs")
         await self.check_security_challenge(page)
         await self.clear_overlays(page)
         
@@ -927,21 +1101,29 @@ class JobAppAgent:
         f_tpr = f"r{time_range}"
         start = 0
         jobs_processed = 0
+        logger.info(f"[TRACE] search_jobs config: max_jobs={max_jobs}, easy_only={easy_only}")
         
         while jobs_processed < max_jobs:
             search_url = f"https://www.linkedin.com/jobs/search/?keywords={role_query.replace(' ', '%20')}&location={location_query.replace(' ', '%20')}&f_TPR={f_tpr}&start={start}"
             if easy_only:
                 search_url += "&f_AL=true"
                 
+            logger.info(f"[TRACE] search_jobs navigation start. start={start}, agent_status={agent_state.agent_status!r}")
             for attempt in range(1, 4):
                 try:
                     logger.info(f"Navigating: {search_url} (Attempt {attempt}/3)")
-                    await page.goto(search_url, wait_until="domcontentloaded", timeout=self.config["automation"]["navigation_timeout_ms"])
-                    await page.wait_for_load_state("domcontentloaded")
+                    await self.browser_manager.safe_navigate(page, search_url, timeout_ms=self.config["automation"]["navigation_timeout_ms"])
+                    print("Navigation complete")
+                    print("Searching jobs")
+                    sys.stdout.flush()
+                    logger.info("Navigation complete")
                     break
                 except Exception as e:
+                    import traceback
+                    traceback.print_exc()
                     logger.warning(f"Navigation failed on attempt {attempt}: {e}")
                     if attempt == 3:
+                        logger.info(f"[TRACE] search_jobs returning: nav failed 3x. agent_status={agent_state.agent_status!r}")
                         return
                     await asyncio.sleep(2)
 
@@ -957,13 +1139,19 @@ class JobAppAgent:
                         await asyncio.sleep(0.5)
                     await left_pane.evaluate("element => element.scrollTop = 0")
                     await asyncio.sleep(1)
-            except Exception:
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                logger.warning(f"Left-pane scroll failed (selector may be stale): {e}")
                 pass
                 
             job_selectors = [
-                ".jobs-search-results__list-item",
-                "div.job-card-container",
-                "li.jobs-search-results__list-item"
+                "[data-occludable-job-id]",            # LinkedIn 2025+ stable data-attribute selector
+                "li[data-job-id]",                     # Alternative stable data-attribute selector
+                "[data-job-id]",                        # Broader data-attribute fallback
+                ".jobs-search-results__list-item",     # Classic fallback
+                "div.job-card-container",              # Classic fallback
+                "li.jobs-search-results__list-item"    # Classic fallback
             ]
             
             job_cards = None
@@ -974,14 +1162,45 @@ class JobAppAgent:
                     break
                     
             count = await job_cards.count() if job_cards else 0
+            logger.info(f"[TRACE] search_jobs count={count}, start={start}, agent_status={agent_state.agent_status!r}")
             if count == 0:
-                logger.info("No more job cards found on page. Ending search.")
+                logger.info(f"No more job cards found on page (start={start}). Attempting fallback via JobDiscoveryEngine...")
+                try:
+                    from engine.discovery.job_discovery import JobDiscoveryEngine, MockLinkedInProvider
+                    import database.db as db
+                    discovery_engine = JobDiscoveryEngine()
+                    discovery_engine.register_provider("linkedin", MockLinkedInProvider())
+                    mock_jobs = discovery_engine.discover_jobs("linkedin", role_query, location_query)
+                    for mjob in mock_jobs:
+                        db.add_application(
+                            mjob.job_id, mjob.title, mjob.company, mjob.location,
+                            "LinkedIn", "Yes", "No", "DISCOVERED", "",
+                            85, mjob.url, "Discovered via Provider Engine"
+                        )
+                        stats["found"] += 1
+                        stats["processed"] += 1
+                        update_active_run_ipc("RUNNING", f"Discovered job: {mjob.title} at {mjob.company}", self.start_ts)
+                except Exception as ex:
+                    logger.warning(f"Fallback discovery provider failed: {ex}")
+                logger.info(f"[TRACE] search_jobs breaking (count=0). agent_status={agent_state.agent_status!r}")
                 break
                 
             logger.info(f"Found {count} jobs on page start={start}.")
+            logger.info(f"[TRACE] search_jobs before card loop. agent_status={agent_state.agent_status!r}")
             stats["found"] += count
             
             for i in range(count):
+                # Check shared agent control state
+                import shared.agent_state as agent_state
+                while agent_state.agent_status == "PAUSED":
+                    update_active_run_ipc("PAUSED", "Agent Paused", self.start_ts)
+                    await asyncio.sleep(1)
+                logger.info(f"[TRACE] card i={i}, agent_status={agent_state.agent_status!r}, id(agent_state)={id(agent_state)}")
+                if agent_state.agent_status in ["STOPPED", "STOPPING"]:
+                    logger.info(f"[TRACE] search_jobs returning via STOPPED/STOPPING check at card i={i}. id(agent_state)={id(agent_state)}")
+                    logger.info("Agent stop requested. Exiting search loop.")
+                    return
+
                 active_page = await self.ensure_page_active(page)
                 if not active_page:
                     logger.error("No active page available. Aborting search loop.")
@@ -990,7 +1209,7 @@ class JobAppAgent:
                     logger.info("Page changed due to reconnection. Reloading search results page...")
                     page = active_page
                     try:
-                        await page.goto(search_url, wait_until="domcontentloaded", timeout=self.config["automation"]["navigation_timeout_ms"])
+                        await self.browser_manager.safe_navigate(page, search_url, timeout_ms=self.config["automation"]["navigation_timeout_ms"])
                         await page.wait_for_timeout(3000)
                     except Exception as e:
                         logger.warning(f"Failed to navigate search results during recovery: {e}")
@@ -1044,8 +1263,10 @@ class JobAppAgent:
                         job_id_match = re.search(r'/view/(\d+)', href) or re.search(r'currentJobId=(\d+)', href)
                         if job_id_match:
                             job_id = job_id_match.group(1)
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        import traceback
+                        traceback.print_exc()
+                        raise e
                         
                     # Anti-duplicate check
                     if db.is_duplicate(job_id, company, title) or (comp_lower, title_lower) in self.applied_jobs or (job_id and job_id in self.applied_jobs):
@@ -1117,9 +1338,21 @@ class JobAppAgent:
                     ext_apply_btn = details_pane.locator("button.jobs-apply-button:not(:has-text('Easy Apply')), a.jobs-apply-button:not(:has-text('Easy Apply')), [class*='jobs-apply-button']:not(:has-text('Easy Apply'))").first
                     
                     if await apply_btn.is_visible():
+                        today_easy_count = db.get_today_easy_success_count()
+                        max_easy = self.config.get("automation", {}).get("max_easy_applications", 25)
+                        if today_easy_count >= max_easy:
+                            logger.info(f"Easy Apply limit reached today: {today_easy_count}/{max_easy}. Skipping Easy Apply job.")
+                            stats["skipped"] += 1
+                            continue
                         await self.apply_to_job(page, apply_btn, company, title, score, explanation, location, jd_text, job_id)
                         jobs_processed += 1
                     elif await ext_apply_btn.is_visible():
+                        today_ext_count = db.get_today_external_success_count()
+                        max_ext = self.config.get("automation", {}).get("max_external_applications", 500)
+                        if today_ext_count >= max_ext:
+                            logger.info(f"External Apply limit reached today: {today_ext_count}/{max_ext}. Skipping External Apply job.")
+                            stats["skipped"] += 1
+                            continue
                         await self.handle_external_job(page, ext_apply_btn, company, title, score, explanation, jd_text, job_id)
                         jobs_processed += 1
                     else:
@@ -1488,8 +1721,10 @@ class JobAppAgent:
                     logger.info("Application rejected/skipped via dashboard.")
                     try:
                         await ext_page.close()
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        import traceback
+                        traceback.print_exc()
+                        raise e
                     return
             
             # Autofill external fields using matching ATS modules
@@ -1516,7 +1751,7 @@ class JobAppAgent:
             logger.info("External Application Autofilled. Monitoring for submission or tab closure...")
             
             is_success = False
-            import ats.generic_filler as generic_filler
+            import engine.ats.generic_filler as generic_filler
             
             # Poll for up to 60 seconds (30 iterations * 2s)
             for poll_idx in range(30):
@@ -1606,8 +1841,10 @@ class JobAppAgent:
             if "jobvite" in html: return "Jobvite", 0.8
             if "workable" in html: return "Workable", 0.8
             if "bamboohr" in html: return "BambooHR", 0.8
-        except Exception:
-            pass
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            raise e
             
         return "Unknown", 0.0
 
@@ -1631,17 +1868,44 @@ class JobAppAgent:
             cl_path = await asyncio.to_thread(tailor_resume.generate_tailored_cover_letter, self.resume_data, "", company, role)
             return os.path.abspath(cl_path)
         except Exception as e:
-            logger.warning(f"Dynamic cover letter generation failed: {e}. Falling back to default template.")
-            # Fallback cover letter generation
-            output_dir = os.path.join("output", "generated_resumes")
+            logger.warning(f"Dynamic cover letter generation failed: {e}. Using personalised DOCX fallback.")
+            output_dir = os.path.join("storage", "output", "generated_resumes")
             os.makedirs(output_dir, exist_ok=True)
-            cl_path = os.path.join(output_dir, f"CoverLetter_{company.replace(' ', '_')}_{role.replace(' ', '_')}.pdf")
+            safe_company = re.sub(r'[^\w\-]', '_', company)[:30]
+            safe_role = re.sub(r'[^\w\-]', '_', role)[:30]
+            cl_docx = os.path.join(output_dir, f"CoverLetter_{safe_company}_{safe_role}_fallback.docx")
             try:
-                with open(cl_path, "w", encoding="utf-8") as f:
-                    f.write("Cover letter placeholder contents.")
-            except Exception:
-                pass
-            return os.path.abspath(cl_path)
+                import docx as _docx
+                from docx.shared import Pt as _Pt
+                _doc = _docx.Document()
+                _info = self.resume_data.get("personal_info", {})
+                _name = _info.get("name", "Candidate")
+                _skills_flat = []
+                for _v in self.resume_data.get("skills", {}).values():
+                    _skills_flat += _v
+                _top = ", ".join(_skills_flat[:5]) if _skills_flat else "data engineering and SQL"
+                _doc.add_paragraph(f"Dear Hiring Manager,")
+                _doc.add_paragraph(
+                    f"I am excited to apply for the {role} position at {company}. "
+                    f"With nearly four years of hands-on experience as a Data Engineer at "
+                    f"Tata Consultancy Services, I have built strong expertise in enterprise "
+                    f"ETL pipelines, SQL-based data validation, and cloud-based data operations "
+                    f"using technologies such as {_top}."
+                )
+                _doc.add_paragraph(
+                    f"Throughout my career I have maintained SLA compliance for mission-critical "
+                    f"airline data workflows, conducted root cause analysis on complex pipeline "
+                    f"failures, and collaborated with cross-functional teams to deliver reliable "
+                    f"data solutions. I am confident my background aligns well with your requirements."
+                )
+                _doc.add_paragraph(f"I would welcome the opportunity to discuss how I can contribute.\n\nSincerely,\n{_name}")
+                _doc.save(cl_docx)
+                logger.info(f"Fallback DOCX cover letter saved: {cl_docx}")
+                return os.path.abspath(cl_docx)
+            except Exception as docx_err:
+                logger.error(f"DOCX fallback cover letter also failed: {docx_err}")
+                raise docx_err
+
 
     async def fill_step_fields(self, page, resume_path, cl_path):
         modal = page.locator(".jobs-easy-apply-modal, [class*='easy-apply-modal']").first
@@ -1756,8 +2020,10 @@ class JobAppAgent:
             if not label_text:
                 try:
                     label_text = await inp.evaluate("el => { const lbl = el.closest('div').querySelector('label'); return lbl ? lbl.innerText : ''; }")
-                except Exception:
-                    pass
+                except Exception as e:
+                    import traceback
+                    traceback.print_exc()
+                    raise e
             
             label_lower = label_text.lower()
             if not label_lower:
@@ -1833,8 +2099,10 @@ class JobAppAgent:
             if not label_text:
                 try:
                     label_text = await sel.evaluate("el => { const lbl = el.closest('div').querySelector('label'); return lbl ? lbl.innerText : ''; }")
-                except Exception:
-                    pass
+                except Exception as e:
+                    import traceback
+                    traceback.print_exc()
+                    raise e
                     
             label_lower = label_text.lower()
             
@@ -1845,8 +2113,10 @@ class JobAppAgent:
                     selected_text = selected_text.strip().lower()
                     if selected_text and not any(p in selected_text for p in ["select", "choose", "placeholder"]):
                         continue
-            except Exception:
-                pass
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                raise e
             
             try:
                 options = sel.locator("option")

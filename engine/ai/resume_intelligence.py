@@ -42,10 +42,67 @@ class ResumeIntelligence:
         system = "You are an ATS resume writer. Output optimized resume bullets mapping candidate skills to JD requirements."
         return self.generate_response(prompt, system)
 
+    def generate_tailored_resume_json(self, resume_data: dict, jd_text: str) -> dict:
+        """
+        Asks the LLM to produce a structured JSON overlay that the ResumeBuilder
+        can safely merge with the master resume_data.
+
+        Returned dict shape:
+        {
+          "summary": "<rewritten 3-4 sentence summary matching JD>",
+          "bullets": ["<reworded responsibility 1>", ...],
+          "keywords": ["<JD keyword missing from resume>", ...]
+        }
+
+        IMPORTANT: bullets must be rewordings of the candidate's REAL experience —
+        the LLM is explicitly told NOT to fabricate facts.
+        """
+        existing_bullets = []
+        if resume_data.get("experience"):
+            existing_bullets = resume_data["experience"][0].get("responsibilities", [])
+
+        prompt = f"""You are an ATS resume optimisation expert.
+
+Candidate master resume data (REAL FACTS — do not alter or fabricate):
+{json.dumps(resume_data, indent=2)}
+
+Target Job Description:
+{jd_text}
+
+Existing experience bullets that may be reworded (do not invent new experience):
+{json.dumps(existing_bullets, indent=2)}
+
+Task:
+1. Rewrite the professional summary (3-4 sentences) to emphasise keywords in the JD while staying factual.
+2. Reorder and reword the existing bullets to maximise ATS keyword overlap with the JD. Do not add bullets that aren't based on the candidate's real experience.
+3. List up to 8 JD-specific technical keywords that are not already present in the resume.
+
+Respond ONLY with valid JSON in this exact structure — no prose, no markdown fences:
+{{
+  "summary": "...",
+  "bullets": ["...", "..."],
+  "keywords": ["...", "..."]
+}}"""
+
+        system = "You are an expert ATS resume writer. Output only valid JSON. Never fabricate experience."
+        response = self.generate_response(prompt, system)
+
+        # Try to parse the JSON response
+        try:
+            import re
+            match = re.search(r'\{.*\}', response, re.DOTALL)
+            if match:
+                return json.loads(match.group())
+        except Exception as e:
+            logger.warning(f"Could not parse AI JSON response for tailored resume: {e}")
+
+        # Fallback: return empty overlay (master data used as-is)
+        return {}
+
     def optimize_keywords(self, resume_data, jd_text):
         """Extracts high-priority keywords from JD that are missing in candidate profile."""
         prompt = f"Find missing keywords in resume: {json.dumps(resume_data)} compared to JD: {jd_text}"
-        system = "Output a list of 5-10 technical keywords to improve ATS matching score."
+        system = "Output a list of 5-10 technical keywords to improve ATS matching score. Do NOT list skills that are already present in the resume."
         return self.generate_response(prompt, system)
 
     def calculate_ats_score(self, resume_data, jd_text):
@@ -176,16 +233,57 @@ class ResumeIntelligence:
     def _generate_mock_fallback(self, prompt):
         """
         High-fidelity mockup answers for offline test cases and dry runs.
+
+        NOTE: All mock responses are calibrated for the candidate profile:
+        Subramanyam Sankarapandian — Data Engineer @ TCS.
+        Skills present: SQL, Python, Snowflake, Oracle, Teradata, Informatica,
+        Control-M, Airflow, Power BI, ServiceNow, Splunk, AWS.
         """
         prompt_lower = prompt.lower()
         if "score" in prompt_lower or "calculate numeric" in prompt_lower:
-            return "85"
-        elif "missing keywords" in prompt_lower:
-            return "Apache Spark, Kafka, Kubernetes, Terraform"
+            return "82"
+        elif "missing keywords" in prompt_lower or "find missing" in prompt_lower:
+            # Snowflake is already in the profile — do NOT list it here
+            return "Apache Spark, dbt (data build tool), Kafka, Databricks, Azure Data Factory"
         elif "skill gaps" in prompt_lower or "compare skills" in prompt_lower:
-            return "Missing skills: AWS, Snowflake, Docker"
+            # Snowflake is already in the profile — do NOT list it here
+            return "Potential gaps: Apache Spark, dbt, Databricks, PySpark, Azure Data Factory"
+        elif "tailored_resume_json" in prompt_lower or "exact structure" in prompt_lower:
+            # Return a realistic structured JSON overlay
+            return json.dumps({
+                "summary": (
+                    "Data Engineer with ~4 years of experience at Tata Consultancy Services, "
+                    "specialising in enterprise ETL pipelines, SQL-based data validation across "
+                    "Oracle, Teradata, MySQL, and Snowflake, and cloud-based data operations. "
+                    "Proven track record in SLA compliance, root cause analysis, and workflow "
+                    "automation using Python, Control-M, and Apache Airflow."
+                ),
+                "bullets": [
+                    "Design and support large-scale ETL workflows across Oracle, Teradata, MySQL, and Snowflake in a mission-critical airline data warehouse.",
+                    "Perform thorough SQL-based data validation and reconciliation to ensure accuracy across enterprise reporting systems.",
+                    "Monitor and troubleshoot data pipeline failures using Control-M and Apache Airflow, maintaining high SLA adherence.",
+                    "Conduct root cause analysis on workflow incidents and coordinate resolution with cross-functional engineering teams.",
+                    "Track and manage incidents via ServiceNow; analyse operational logs using Splunk and Zabbix.",
+                    "Support IBM MQ and ActiveMQ messaging integration for end-to-end data flow reliability.",
+                    "Automate repetitive operational tasks using Python and Shell scripting, reducing manual toil.",
+                    "Ensure production environment stability and participate in on-call incident management rotations."
+                ],
+                "keywords": ["Apache Spark", "dbt", "Databricks", "PySpark", "Azure Data Factory"]
+            })
         elif "optimize this resume" in prompt_lower:
-            return "Tailored Summary: Experienced Developer with verified skills in Python and SQL."
+            return (
+                "Tailored Summary: Experienced Data Engineer with 4 years at TCS in airline "
+                "data operations, strong in SQL, ETL pipelines, Snowflake, and cloud-based workflows."
+            )
         elif "cover letter" in prompt_lower:
-            return "Dear Hiring Manager,\n\nI am writing to express my interest in this position.\n\nSincerely,\nCandidate"
+            return (
+                "Dear Hiring Manager,\n\n"
+                "I am excited to apply for this role. With nearly four years of hands-on experience "
+                "as a Data Engineer at Tata Consultancy Services, I have developed deep expertise in "
+                "enterprise ETL operations, SQL development across multiple database platforms, and "
+                "cloud-based data pipeline management.\n\n"
+                "I am confident that my background aligns closely with your requirements and I look "
+                "forward to the opportunity to contribute to your team.\n\n"
+                "Sincerely,\nSubramanyam Sankarapandian"
+            )
         return "Generic optimized LLM feedback response."

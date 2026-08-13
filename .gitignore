@@ -25,5 +25,23 @@ resume_text.txt
 resumes/
 screenshot.png
 applications.db
-*.db
+# Build artifacts & installers
+build/
+dist/
+dist-release/
+clean-install/
+desktop/dist/
+desktop/node_modules/
+
+# Edge Browser Sessions
+storage/browser_profile*/
+storage/test_browser_profile*/
+storage/html_snapshots/
+
+# Temporary logs
+*.log
+*_log*.txt
+daily_report.html
+
+
 

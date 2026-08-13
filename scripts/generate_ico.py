@@ -31,7 +31,7 @@ def generate_icons(png_source_path):
     img.resize((32, 32), Image.Resampling.LANCZOS).save(os.path.join(fav_dir, "favicon.png"))
     
     # Save Windows multi-size ICO
-    ico_sizes = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
+    ico_sizes = [(256, 256), (128, 128), (64, 64), (48, 48), (32, 32), (24, 24), (16, 16)]
     ico_images = []
     for sz in ico_sizes:
         ico_images.append(img.resize(sz, Image.Resampling.LANCZOS))

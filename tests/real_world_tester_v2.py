@@ -1,5 +1,14 @@
 import os
 import sys
+# Adjust path to include the project root and all subdirectories
+root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if root_dir not in sys.path:
+    sys.path.insert(0, root_dir)
+for folder in ['engine', 'shared', 'database', 'desktop', 'tests', 'scripts']:
+    f_path = os.path.join(root_dir, folder)
+    if f_path not in sys.path:
+        sys.path.insert(0, f_path)
+
 import asyncio
 import logging
 import datetime
@@ -74,7 +83,7 @@ class RealWorldValidationAgentV2(JobAppAgent):
         # Make sure Edge is closed before starting debugging session
         import subprocess
         print("Closing existing Edge processes to release session locks...")
-        subprocess.run(["taskkill", "/F", "/IM", "msedge.exe"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        pass
         await asyncio.sleep(2)
         
         print(f"Launching Edge with remote debugging enabled and user profile: {profile_dir}...")
@@ -90,8 +99,13 @@ class RealWorldValidationAgentV2(JobAppAgent):
         # Wait for debugging port to open
         await asyncio.sleep(4)
         
+        from browser.browser_manager import BrowserManager
+        self.browser_manager = BrowserManager(port=9222)
+        self.browser_manager.playwright = self.playwright
+        self.browser_manager.edge_process = self.edge_process
+        
         try:
-            self.browser = await self.playwright.chromium.connect_over_cdp("http://127.0.0.1:9222")
+            self.browser = await self.browser_manager.connect()
             print("Successfully connected Playwright to Edge debugging port!")
         except Exception as e:
             print(f"Failed to connect to Edge CDP: {e}")
@@ -167,7 +181,7 @@ class RealWorldValidationAgentV2(JobAppAgent):
                 
             print(f"Navigating to: {search_url}")
             try:
-                await page.goto(search_url, wait_until="domcontentloaded", timeout=20000)
+                await self.browser_manager.safe_navigate(page, search_url, timeout_ms=20000)
                 await page.wait_for_timeout(3000)
             except Exception as e:
                 print(f"Navigation failed: {e}")

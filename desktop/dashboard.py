@@ -1,13 +1,50 @@
 import sys
 import os
-# Adjust path to include the project root and all subdirectories
-root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+def get_project_root():
+    # Production binary: main.cjs sets ANTIGRAVITY_WORKDIR to app.getPath('userData')
+    # so all writes (SQLite, logs, browser profiles) go to a writable persistent location.
+    workdir_env = os.environ.get('ANTIGRAVITY_WORKDIR', '').strip()
+    if workdir_env and os.path.isdir(workdir_env):
+        return workdir_env
+
+    if getattr(sys, 'frozen', False):
+        # Frozen PyInstaller binary — use directory of the .exe for data access
+        return os.path.dirname(sys.executable)
+    else:
+        # Development mode — walk up from __file__ to find the repo root
+        current = os.path.abspath(__file__)
+        while True:
+            parent = os.path.dirname(current)
+            if parent == current:
+                break
+            if os.path.exists(os.path.join(parent, "engine")) and os.path.exists(os.path.join(parent, "storage")):
+                return parent
+            current = parent
+        return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+root_dir = get_project_root()
+try:
+    os.chdir(root_dir)
+except Exception as _e:
+    pass
+
+# In frozen mode, sys.path must point to _MEIPASS (where Python modules were extracted)
+_meipass = getattr(sys, '_MEIPASS', None)
+if _meipass and _meipass not in sys.path:
+    sys.path.insert(0, _meipass)
+
 if root_dir not in sys.path:
     sys.path.insert(0, root_dir)
 for folder in ['engine', 'shared', 'database', 'desktop', 'tests', 'scripts']:
     f_path = os.path.join(root_dir, folder)
-    if f_path not in sys.path:
+    if f_path not in sys.path and os.path.isdir(f_path):
         sys.path.insert(0, f_path)
+    # Also check in _MEIPASS for frozen builds
+    if _meipass:
+        f_meipass = os.path.join(_meipass, folder)
+        if f_meipass not in sys.path and os.path.isdir(f_meipass):
+            sys.path.insert(0, f_meipass)
 
 import http.server
 import socketserver
@@ -17,12 +54,509 @@ import db
 
 PORT = 5000
 
+def _load_ats_password():
+    """Load ATS password from profile.json — never hardcode credentials here."""
+    try:
+        profile_path = "storage/input/profile.json"
+        if os.path.exists(profile_path):
+            with open(profile_path, "r", encoding="utf-8") as _f:
+                _p = json.load(_f)
+                return _p.get("default_ats_password", "")
+    except Exception:
+        pass
+    return ""
+
+def format_profile_for_ui(row):
+    def safe_load_json(val, default):
+        if not val:
+            return default
+        if isinstance(val, str):
+            try:
+                return json.loads(val)
+            except Exception:
+                return default
+        return val
+
+    # Try loading directly from authoritative storage/input/profile.json first
+    json_profile = {}
+    try:
+        profile_path = "storage/input/profile.json"
+        if os.path.exists(profile_path):
+            with open(profile_path, "r", encoding="utf-8") as _f:
+                json_profile = json.load(_f)
+    except Exception:
+        pass
+
+    pi = json_profile.get("personal_info")
+    if not isinstance(pi, dict): pi = {}
+    ce = json_profile.get("current_employment")
+    if not isinstance(ce, dict): ce = {}
+    salary = json_profile.get("salary")
+    if not isinstance(salary, dict): salary = {}
+    availability = json_profile.get("availability")
+    if not isinstance(availability, dict): availability = {}
+    work_auth = json_profile.get("work_authorization")
+    if not isinstance(work_auth, dict): work_auth = {}
+    additional = json_profile.get("additional_information")
+    if not isinstance(additional, dict): additional = {}
+    app_answers = json_profile.get("application_answers")
+    if not isinstance(app_answers, dict): app_answers = {}
+    education = json_profile.get("education")
+    if not isinstance(education, dict): education = {}
+    loc_rules = json_profile.get("location_rules")
+    if not isinstance(loc_rules, dict): loc_rules = {}
+    job_prefs = json_profile.get("job_preferences")
+    if not isinstance(job_prefs, dict): job_prefs = {}
+
+    # Flatten tiered preferred_roles dict into a single sorted flat list
+    raw_roles = json_profile.get("preferred_roles", [])
+    if isinstance(raw_roles, dict):
+        flat_roles = []
+        for tier_key in ["tier_1", "tier_2", "tier_3"]:
+            flat_roles.extend(raw_roles.get(tier_key, []))
+        preferred_roles_flat = flat_roles if flat_roles else ["Data Engineer", "Data Operations Engineer", "ETL Developer", "Production Support Engineer"]
+    elif isinstance(raw_roles, list) and raw_roles:
+        preferred_roles_flat = raw_roles
+    else:
+        preferred_roles_flat = safe_load_json(row.get("preferred_roles"), ["Data Engineer", "Data Operations Engineer", "ETL Developer", "Production Support Engineer"])
+
+    # CTC from database row OR salary object OR top-level key
+    current_ctc = str(row.get("current_ctc") or salary.get("current_ctc") or json_profile.get("current_ctc") or app_answers.get("current_ctc") or row.get("salary") or "450000")
+    expected_ctc_min = salary.get("expected_ctc_min") or 700000
+    expected_ctc_max = salary.get("expected_ctc_max") or 1000000
+    expected_ctc = json_profile.get("expected_ctc") or app_answers.get("expected_ctc") or f"{expected_ctc_min}-{expected_ctc_max}"
+
+    # Security clearance — human readable string
+    sc_raw = additional.get("security_clearance_status") or additional.get("security_clearance")
+    if sc_raw and isinstance(sc_raw, str):
+        security_clearance_str = sc_raw
+    elif sc_raw is False or sc_raw == False:
+        security_clearance_str = "Never had one"
+    else:
+        security_clearance_str = json_profile.get("security_clearance") or app_answers.get("security_clearance") or "Never had one"
+
+    # github/portfolio — never return fabricated URLs, only empty string if missing
+    github_url = pi.get("github", "") or ""
+    portfolio_url = pi.get("portfolio", "") or ""
+    # Filter out obviously fake/generated GitHub/portfolio links that don't belong to the candidate
+    if "github.io" in portfolio_url and "subramanyam" not in portfolio_url.lower():
+        portfolio_url = ""
+    if "github.com" in github_url and "subramanyamsankarapandian" not in github_url.lower():
+        github_url = ""
+
+    personal_info = {
+        "name": pi.get("name") or row.get("name") or "SUBRAMANYAM SANKARAPANDIAN",
+        "email": pi.get("email") or row.get("email") or "subramanyamsankarapandian@gmail.com",
+        "phone": pi.get("phone") or row.get("phone") or "6382210927",
+        "location": pi.get("location") or row.get("location") or "Chennai, Tamil Nadu",
+        "linkedin": pi.get("linkedin") or row.get("linkedin") or "https://www.linkedin.com/in/subramanyam-sankarapandian-79a87b360/",
+        "github": github_url,
+        "portfolio": portfolio_url
+    }
+
+    notice = availability.get("notice_period") or json_profile.get("notice_period") or row.get("notice_period") or "30 Days"
+    early_joining_raw = availability.get("early_joining_possible") or json_profile.get("early_joining")
+    early_joining = "Yes" if (early_joining_raw is True or str(early_joining_raw).lower() in ["yes", "true", "1"]) else ("No" if early_joining_raw is not None else "Yes")
+
+    wauth_raw = work_auth.get("authorized_to_work_in_india") or json_profile.get("work_authorization")
+    work_authorization_str = "Yes" if (wauth_raw is True or str(wauth_raw).lower() in ["yes", "true", "1"]) else ("No" if wauth_raw is not None else "Yes")
+
+    visa_raw = work_auth.get("visa_sponsorship_required") or json_profile.get("visa_sponsorship_required")
+    visa_str = "Yes" if (visa_raw is True or str(visa_raw).lower() in ["yes", "true", "1"]) else "No"
+
+    relocate_raw = loc_rules.get("willing_to_relocate") or json_profile.get("willing_to_relocate")
+    relocate_str = "Yes" if (relocate_raw is True or str(relocate_raw).lower() in ["yes", "true", "1"]) else "No"
+
+    remote_raw = loc_rules.get("remote_work") or json_profile.get("remote_work")
+    remote_str = "Yes" if (remote_raw is True or str(remote_raw).lower() in ["yes", "true", "1", "none"]) else "No"
+    if remote_raw is None:
+        remote_str = "Yes"
+
+    hybrid_raw = loc_rules.get("hybrid_work") or json_profile.get("hybrid_work")
+    hybrid_str = "Yes" if (hybrid_raw is True or str(hybrid_raw).lower() in ["yes", "true", "1", "none"]) else "No"
+    if hybrid_raw is None:
+        hybrid_str = "Yes"
+
+    driving_raw = additional.get("driving_license") or json_profile.get("driving_license")
+    driving_str = "Yes" if (driving_raw is True or str(driving_raw).lower() in ["yes", "true", "1"]) else "No"
+
+    gpa_val = str(education.get("gpa") or json_profile.get("gpa") or row.get("gpa") or "7.89")
+
+    return {
+        "personal_info": personal_info,
+        "current_company": ce.get("company") or row.get("current_company") or "Tata Consultancy Services",
+        "official_designation": ce.get("official_designation") or row.get("official_designation") or "System Engineer",
+        "joined_date": ce.get("joined_date") or row.get("joined_date") or "2022-07-07",
+        "experience": ce.get("experience_label") or row.get("experience") or "4+ years",
+        "preferred_roles": preferred_roles_flat,
+        "preferred_locations": json_profile.get("preferred_locations") or safe_load_json(row.get("preferred_locations"), ["Chennai", "Remote", "Bangalore", "Hyderabad", "Pune"]),
+        "minimum_match_score": int(job_prefs.get("minimum_match_score") or json_profile.get("minimum_match_score") or row.get("minimum_match_score") or 70),
+        "review_mode": bool(job_prefs.get("review_mode", row.get("review_mode", 1))),
+        "company_blacklist": json_profile.get("company_blacklist") or safe_load_json(row.get("company_blacklist"), []),
+        "company_priority_list": json_profile.get("company_priority_list") or safe_load_json(row.get("company_priority_list"), []),
+        "work_authorization": work_authorization_str,
+        "visa_sponsorship_required": visa_str,
+        "willing_to_relocate": relocate_str,
+        "remote_work": remote_str,
+        "hybrid_work": hybrid_str,
+        "early_joining": early_joining,
+        "notice_period": notice,
+        "current_ctc": current_ctc,
+        "expected_ctc": str(expected_ctc),
+        "current_location": pi.get("location") or row.get("location") or "Chennai, Tamil Nadu",
+        "driving_license": driving_str,
+        "security_clearance": security_clearance_str,
+        "languages": additional.get("languages") or json_profile.get("languages") or safe_load_json(row.get("languages"), ["English", "Tamil"]),
+        "preferred_work_model": job_prefs.get("preferred_work_model") or json_profile.get("preferred_work_model") or row.get("preferred_work_model") or "Any",
+        "gpa": gpa_val,
+        "custom_answers": json_profile.get("custom_answers") or app_answers or safe_load_json(row.get("custom_answers"), {
+            "notice": "30 days", "current ctc": "450000", "expected ctc": "700000-1000000", "gpa": "7.89", "driving": "yes", "license": "yes", "travel": "100%", "clearance": "no", "security": "no"
+        }),
+        "skills": row.get("skills") or "Oracle SQL, Teradata, MySQL, Snowflake, Informatica, Apache Airflow, Control-M, Python, Shell Scripting, AWS, Power BI, ServiceNow, Splunk, IBM MQ",
+        "resume_path": row.get("resume_path") or "storage/input/resume.pdf",
+        "cover_letter_template": row.get("cover_letter_template") or "Technical"
+    }
+
+
+def sync_profile_to_json(profile_dict):
+    def safe_load_json(val, default):
+        if not val:
+            return default
+        if isinstance(val, str):
+            try:
+                return json.loads(val)
+            except Exception:
+                return default
+        return val
+        
+    personal_info = {
+        "name": profile_dict.get("name") or profile_dict.get("personal_info", {}).get("name", "SUBRAMANYAM SANKARAPANDIAN"),
+        "email": profile_dict.get("email") or profile_dict.get("personal_info", {}).get("email", "subramanyamsankarapandian@gmail.com"),
+        "phone": profile_dict.get("phone") or profile_dict.get("personal_info", {}).get("phone", "6382210927"),
+        "location": profile_dict.get("location") or profile_dict.get("personal_info", {}).get("location", "Chennai, Tamil Nadu"),
+        "linkedin": profile_dict.get("linkedin") or profile_dict.get("personal_info", {}).get("linkedin", "https://www.linkedin.com/in/subramanyam-sankarapandian-79a87b360/"),
+        "github": profile_dict.get("github") if "github" in profile_dict else profile_dict.get("personal_info", {}).get("github", ""),
+        "portfolio": profile_dict.get("portfolio") if "portfolio" in profile_dict else profile_dict.get("personal_info", {}).get("portfolio", "")
+    }
+    
+    # Read existing profile.json to preserve tiered preferred_roles structure if present
+    existing_roles = ["Data Engineer", "Data Operations Engineer", "ETL Developer", "Production Support Engineer"]
+    try:
+        if os.path.exists("storage/input/profile.json"):
+            with open("storage/input/profile.json", "r", encoding="utf-8") as _pf:
+                _pdata = json.load(_pf)
+                if "preferred_roles" in _pdata:
+                    existing_roles = _pdata["preferred_roles"]
+    except Exception:
+        pass
+
+    db_roles = profile_dict.get("preferred_roles")
+    if db_roles:
+        if isinstance(db_roles, str):
+            try:
+                db_roles_parsed = json.loads(db_roles)
+            except Exception:
+                db_roles_parsed = [x.strip() for x in db_roles.split(",") if x.strip()]
+        else:
+            db_roles_parsed = db_roles
+    else:
+        db_roles_parsed = existing_roles
+
+    data = {
+        "personal_info": personal_info,
+        "current_employment": {
+            "company": profile_dict.get("current_company", "Tata Consultancy Services"),
+            "official_designation": profile_dict.get("official_designation", "System Engineer"),
+            "experience_years": 4.1,
+            "experience_label": profile_dict.get("experience", "4+ years"),
+            "joined_date": profile_dict.get("joined_date", "2022-07-07")
+        },
+        "preferred_roles": db_roles_parsed,
+        "preferred_locations": safe_load_json(profile_dict.get("preferred_locations"), ["Chennai", "Remote", "Bangalore", "Hyderabad", "Pune"]),
+        "minimum_match_score": int(profile_dict.get("minimum_match_score", 70)),
+        "review_mode": bool(profile_dict.get("review_mode", 1)),
+        "company_blacklist": safe_load_json(profile_dict.get("company_blacklist"), []),
+        "company_priority_list": safe_load_json(profile_dict.get("company_priority_list"), []),
+        "work_authorization": profile_dict.get("work_authorization", "Yes"),
+        "visa_sponsorship_required": profile_dict.get("visa", "No"),
+        "willing_to_relocate": bool(profile_dict.get("willing_to_relocate", 0)),
+        "remote_work": bool(profile_dict.get("remote_work", 1)),
+        "hybrid_work": profile_dict.get("hybrid_work", "Yes"),
+        "early_joining": profile_dict.get("early_joining", "Yes"),
+        "notice_period": profile_dict.get("notice_period", "30 Days"),
+        "current_ctc": profile_dict.get("current_ctc", "450000"),
+        "expected_ctc": profile_dict.get("expected_ctc", profile_dict.get("salary", "700000-1000000")),
+        "current_location": profile_dict.get("location", "Chennai, Tamil Nadu"),
+        "driving_license": profile_dict.get("driving_license", "Yes"),
+        "availability": profile_dict.get("notice_period", "30 Days"),
+        "travel_percentage": profile_dict.get("travel_percentage", "100%"),
+        "security_clearance": profile_dict.get("security_clearance", "Never had one"),
+        "languages": safe_load_json(profile_dict.get("languages"), ["English", "Tamil"]),
+        "preferred_work_model": profile_dict.get("preferred_work_model", "Any"),
+        "gpa": profile_dict.get("gpa", "7.89"),
+        "custom_answers": safe_load_json(profile_dict.get("custom_answers"), {
+            "notice": "30 days", "current ctc": "450000", "expected ctc": "700000-1000000", "gpa": "7.89", "driving": "yes", "license": "yes", "travel": "100%", "clearance": "no", "security": "no"
+        }),
+        "reason_for_leaving": "Seeking career growth, better compensation, and opportunities aligned with data engineering, data operations, production support, and IT operations experience.",
+        "default_ats_password": _load_ats_password()
+    }
+
+    os.makedirs("storage/input", exist_ok=True)
+    with open("storage/input/profile.json", "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=4)
+
+    # Sync personal_info to storage/input/resume_data.json if file exists
+    resume_data_path = "storage/input/resume_data.json"
+    if os.path.exists(resume_data_path):
+        try:
+            with open(resume_data_path, "r", encoding="utf-8") as _rf:
+                _rdata = json.load(_rf)
+            _rdata["personal_info"] = personal_info
+            with open(resume_data_path, "w", encoding="utf-8") as _wf:
+                json.dump(_rdata, _wf, indent=2)
+        except Exception:
+            pass
+
+
+def flatten_profile_for_db(ui_profile):
+    personal_info = ui_profile.get("personal_info") or {}
+    name_val = personal_info.get("name") or ui_profile.get("name")
+    email_val = personal_info.get("email") or ui_profile.get("email")
+    phone_val = personal_info.get("phone") or ui_profile.get("phone")
+    loc_val = personal_info.get("location") or ui_profile.get("location") or ui_profile.get("current_location")
+    linkedin_val = personal_info.get("linkedin") or ui_profile.get("linkedin")
+    github_val = personal_info.get("github") if "github" in personal_info else ui_profile.get("github")
+    portfolio_val = personal_info.get("portfolio") if "portfolio" in personal_info else ui_profile.get("portfolio")
+
+    flat = {
+        "name": name_val,
+        "email": email_val,
+        "phone": phone_val,
+        "location": loc_val,
+        "linkedin": linkedin_val,
+        "github": github_val,
+        "portfolio": portfolio_val,
+        "current_company": ui_profile.get("current_company"),
+        "official_designation": ui_profile.get("official_designation"),
+        "joined_date": ui_profile.get("joined_date"),
+        "experience": ui_profile.get("experience"),
+        "skills": ui_profile.get("skills"),
+        "resume_path": ui_profile.get("resume_path"),
+        "cover_letter_template": ui_profile.get("cover_letter_template"),
+        "preferred_roles": ui_profile.get("preferred_roles"),
+        "preferred_locations": ui_profile.get("preferred_locations"),
+        "salary": ui_profile.get("salary") or ui_profile.get("expected_ctc"),
+        "current_ctc": ui_profile.get("current_ctc"),
+        "notice_period": ui_profile.get("notice_period"),
+        "visa": ui_profile.get("visa") or ui_profile.get("visa_sponsorship_required"),
+        "work_authorization": ui_profile.get("work_authorization"),
+        "gpa": ui_profile.get("gpa"),
+        "custom_answers": ui_profile.get("custom_answers"),
+        "minimum_match_score": ui_profile.get("minimum_match_score"),
+        "review_mode": ui_profile.get("review_mode"),
+        "company_blacklist": ui_profile.get("company_blacklist"),
+        "company_priority_list": ui_profile.get("company_priority_list"),
+        "willing_to_relocate": ui_profile.get("willing_to_relocate"),
+        "remote_work": ui_profile.get("remote_work"),
+        "availability": ui_profile.get("availability"),
+        "travel_percentage": ui_profile.get("travel_percentage"),
+        "security_clearance": ui_profile.get("security_clearance"),
+        "languages": ui_profile.get("languages"),
+        "preferred_work_model": ui_profile.get("preferred_work_model")
+    }
+    return {k: v for k, v in flat.items() if v is not None}
+
+def flatten_config(config_data):
+    browser_cfg = config_data.get("browser", {})
+    auto_cfg = config_data.get("automation", {})
+    search_cfg = config_data.get("search", {})
+    
+    return {
+        "defaultBrowser": browser_cfg.get("default_browser", "Microsoft Edge"),
+        "headlessMode": bool(browser_cfg.get("headless", False)),
+        "maxDailyApplications": int(auto_cfg.get("max_daily_applications", 525)),
+        "maxEasyApplications": int(auto_cfg.get("max_easy_applications", 25)),
+        "maxExternalApplications": int(auto_cfg.get("max_external_applications", 500)),
+        "concurrentTabs": int(auto_cfg.get("concurrent_tabs", 1)),
+        "applicationDelay": int(auto_cfg.get("typing_delay_ms", 50)),
+        "theme": config_data.get("theme", "Space Dark"),
+        "notifications": bool(config_data.get("notifications", True)),
+        "autoUpdate": bool(config_data.get("autoUpdate", True)),
+        "autoBackup": bool(config_data.get("autoBackup", True)),
+        "clearDashboardOnStartup": bool(config_data.get("clearDashboardOnStartup", False)),
+        "startBackendAutomatically": bool(config_data.get("startBackendAutomatically", True)),
+        "startAgentAutomatically": bool(config_data.get("startAgentAutomatically", False))
+    }
+
+def update_config_from_flat(config_data, flat_data):
+    if "browser" not in config_data:
+        config_data["browser"] = {}
+    if "automation" not in config_data:
+        config_data["automation"] = {}
+    if "search" not in config_data:
+        config_data["search"] = {}
+        
+    if "defaultBrowser" in flat_data:
+        config_data["browser"]["default_browser"] = flat_data["defaultBrowser"]
+    if "headlessMode" in flat_data:
+        config_data["browser"]["headless"] = bool(flat_data["headlessMode"])
+        
+    if "maxDailyApplications" in flat_data:
+        config_data["automation"]["max_daily_applications"] = int(flat_data["maxDailyApplications"])
+    if "maxEasyApplications" in flat_data:
+        config_data["automation"]["max_easy_applications"] = int(flat_data["maxEasyApplications"])
+    if "maxExternalApplications" in flat_data:
+        config_data["automation"]["max_external_applications"] = int(flat_data["maxExternalApplications"])
+        
+    if "concurrentTabs" in flat_data:
+        config_data["automation"]["concurrent_tabs"] = int(flat_data["concurrentTabs"])
+    if "applicationDelay" in flat_data:
+        config_data["automation"]["typing_delay_ms"] = int(flat_data["applicationDelay"])
+        
+    for k in ["theme", "notifications", "autoUpdate", "autoBackup", "clearDashboardOnStartup", "startBackendAutomatically", "startAgentAutomatically"]:
+        if k in flat_data:
+            config_data[k] = flat_data[k]
+
 class DashboardHandler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, format, *args):
         # Suppress server logging to keep terminal output clean
         pass
 
     def do_GET(self):
+        # API Endpoint: Get settings
+        if self.path == "/api/settings":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            try:
+                config_path = "storage/config.json"
+                if os.path.exists(config_path):
+                    with open(config_path, "r", encoding="utf-8") as f:
+                        config_data = json.load(f)
+                else:
+                    config_data = {}
+                flat_cfg = flatten_config(config_data)
+                self.wfile.write(json.dumps(flat_cfg).encode("utf-8"))
+            except Exception as e:
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+            return
+
+        # API Endpoint: Get queue
+        if self.path == "/api/queue":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            try:
+                apps = db.get_applications()
+                queue_items = [app for app in apps if app.get("status") == "Pending Review"]
+                self.wfile.write(json.dumps(queue_items).encode("utf-8"))
+            except Exception as e:
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+            return
+
+        # API Endpoint: Get agent status
+        if self.path == "/api/agent/status":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            
+            import shared.agent_state as agent_state
+            import time
+            running_time = 0
+            if agent_state.agent_status in ["RUNNING", "PAUSED"] and agent_state.start_ts > 0:
+                running_time = int(time.time() - agent_state.start_ts)
+                
+            try:
+                import psutil
+                cpu = psutil.cpu_percent()
+                mem = psutil.virtual_memory().percent
+            except Exception:
+                cpu = 0.0
+                mem = 0.0
+                
+            try:
+                db_stats = db.get_dashboard_stats()
+                total_apps = db_stats.get("total", 0)
+                success_apps = db_stats.get("SUCCESS", 0)
+                failed_apps = db_stats.get("FAILED", 0)
+                pending_apps = db_stats.get("Pending_Review", 0)
+                skipped_apps = db_stats.get("SKIPPED", 0)
+                today_apps = db_stats.get("today", 0)
+                week_apps = db_stats.get("week", 0)
+                month_apps = db_stats.get("month", 0)
+                avg_ats = db_stats.get("avg_score", 83.5)
+            except Exception:
+                total_apps = 0
+                success_apps = 0
+                failed_apps = 0
+                pending_apps = 0
+                skipped_apps = 0
+                today_apps = 0
+                week_apps = 0
+                month_apps = 0
+                avg_ats = 0
+
+            try:
+                with open("storage/config.json", "r", encoding="utf-8") as f:
+                    cfg = json.load(f)
+                    automation_cfg = cfg.get("automation", {})
+                    easy_limit = int(automation_cfg.get("max_easy_applications", 25))
+                    ext_limit = int(automation_cfg.get("max_external_applications", 500))
+                    total_limit = int(automation_cfg.get("max_daily_applications", 525))
+            except Exception:
+                easy_limit = 25
+                ext_limit = 500
+                total_limit = 525
+
+            try:
+                easy_used = db.get_today_easy_success_count()
+                ext_used = db.get_today_external_success_count()
+            except Exception:
+                easy_used = 0
+                ext_used = 0
+
+            payload = {
+                "status": agent_state.agent_status,
+                "error": getattr(agent_state, 'last_error', None),
+                "browser": agent_state.current_browser,
+                "jobsProcessed": agent_state.jobs_processed,
+                "activeProfile": agent_state.active_profile,
+                "currentJob": agent_state.current_job,
+                "currentStep": agent_state.current_step,
+                "runningTime": running_time,
+                "cpuUsage": cpu,
+                "memoryUsage": mem,
+                "networkStatus": agent_state.network_status,
+                "queueSize": agent_state.queue_size,
+                "dailyLimit": total_limit,
+                "licenseStatus": agent_state.license_status,
+                "version": agent_state.version,
+                "avgApplyTime": agent_state.avg_apply_time,
+                "avgScore": avg_ats,
+                "successRate": round((success_apps / max(1, success_apps + failed_apps)) * 100, 1) if (success_apps + failed_apps) > 0 else 0.0,
+                "totalApplications": total_apps,
+                "successApplications": success_apps,
+                "failedApplications": failed_apps,
+                "pendingApplications": pending_apps,
+                "skippedApplications": skipped_apps,
+                "todayApplications": today_apps,
+                "weekApplications": week_apps,
+                "monthApplications": month_apps,
+                "avgAtsScore": avg_ats,
+                "totalJobsApplied": total_apps,
+                "easy_limit": easy_limit,
+                "external_limit": ext_limit,
+                "easy_used": easy_used,
+                "external_used": ext_used,
+                "easy_remaining": max(0, easy_limit - easy_used),
+                "external_remaining": max(0, ext_limit - ext_used)
+            }
+            self.wfile.write(json.dumps(payload).encode("utf-8"))
+            return
+
         # 1. API Endpoint: Get stats
         if self.path == "/api/stats":
             self.send_response(200)
@@ -51,8 +585,35 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
                                 start_ts = run_data.get("start_ts", 0)
                                 if start_ts > 0:
                                     stats["runtime_seconds"] = int(time.time() - start_ts)
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        import traceback
+                        traceback.print_exc()
+                        raise e
+                
+                # Add limits and counts for UI
+                try:
+                    with open("storage/config.json", "r", encoding="utf-8") as f:
+                        cfg = json.load(f)
+                        automation_cfg = cfg.get("automation", {})
+                        easy_limit = int(automation_cfg.get("max_easy_applications", 25))
+                        ext_limit = int(automation_cfg.get("max_external_applications", 500))
+                except Exception:
+                    easy_limit = 25
+                    ext_limit = 500
+                
+                try:
+                    easy_used = db.get_today_easy_success_count()
+                    ext_used = db.get_today_external_success_count()
+                except Exception:
+                    easy_used = 0
+                    ext_used = 0
+                    
+                stats["easy_limit"] = easy_limit
+                stats["external_limit"] = ext_limit
+                stats["easy_used"] = easy_used
+                stats["external_used"] = ext_used
+                stats["easy_remaining"] = max(0, easy_limit - easy_used)
+                stats["external_remaining"] = max(0, ext_limit - ext_used)
                 
                 self.wfile.write(json.dumps(stats).encode("utf-8"))
             except Exception as e:
@@ -80,7 +641,7 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
             self.end_headers()
             try:
                 log_lines = []
-                log_paths = ["storage/logs/app.log", "storage/logs/agent.log", "app.log"]
+                log_paths = ["storage/logs/application.log", "storage/logs/app.log", "storage/logs/agent.log", "app.log"]
                 for path in log_paths:
                     if os.path.exists(path):
                         with open(path, "r", encoding="utf-8") as f:
@@ -99,14 +660,11 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
             try:
-                profiles = []
-                profiles_dir = "storage/input/profiles"
-                if os.path.exists(profiles_dir):
-                    for filename in os.listdir(profiles_dir):
-                        if filename.endswith(".json"):
-                            with open(os.path.join(profiles_dir, filename), "r", encoding="utf-8") as f:
-                                profiles.append(json.load(f))
-                self.wfile.write(json.dumps(profiles).encode("utf-8"))
+                row = db.get_profile('default')
+                if not row:
+                    row = {}
+                formatted = format_profile_for_ui(row)
+                self.wfile.write(json.dumps([formatted]).encode("utf-8"))
             except Exception as e:
                 self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
             return
@@ -137,6 +695,87 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
                 self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
             return
 
+        # 2.5 API Endpoint: Get generated resume files
+        if self.path == "/api/resumes":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            try:
+                resumes_dir = os.path.join("storage", "output", "generated_resumes")
+                os.makedirs(resumes_dir, exist_ok=True)
+                files = []
+                for fname in sorted(os.listdir(resumes_dir), reverse=True):
+                    if fname.lower().endswith((".docx", ".pdf")) and fname.lower().startswith("resume"):
+                        fpath = os.path.join(resumes_dir, fname)
+                        fstat = os.stat(fpath)
+                        files.append({
+                            "name": fname,
+                            "size": f"{fstat.st_size // 1024} KB",
+                            "date": __import__('datetime').datetime.fromtimestamp(fstat.st_mtime).strftime("%Y-%m-%d"),
+                            "parsed": True
+                        })
+                self.wfile.write(json.dumps(files[:20]).encode("utf-8"))
+            except Exception as e:
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+            return
+
+        # 2.6 API Endpoint: Get generated cover letter files
+        if self.path == "/api/cover-letters":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            try:
+                cl_dir = os.path.join("storage", "output", "generated_resumes")
+                os.makedirs(cl_dir, exist_ok=True)
+                files = []
+                for fname in sorted(os.listdir(cl_dir), reverse=True):
+                    if fname.lower().startswith("coverletter"):
+                        fpath = os.path.join(cl_dir, fname)
+                        fstat = os.stat(fpath)
+                        # Extract company from filename: CoverLetter_Company_Role_...
+                        parts = fname.replace(".docx", "").replace(".pdf", "").split("_")
+                        company = parts[1] if len(parts) > 1 else "Unknown"
+                        files.append({
+                            "name": fname,
+                            "company": company,
+                            "template": "Technical",
+                            "created_at": __import__('datetime').datetime.fromtimestamp(fstat.st_mtime).strftime("%Y-%m-%d %H:%M"),
+                            "snippet": "Dear Hiring Manager, ..."
+                        })
+                self.wfile.write(json.dumps(files[:20]).encode("utf-8"))
+            except Exception as e:
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+            return
+
+        # 2.7 API Endpoint: 7-day application trend for analytics chart
+        if self.path == "/api/analytics/trend":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            try:
+                import datetime as _dt
+                trend = []
+                apps = db.get_applications()
+                today = _dt.date.today()
+                days = [(today - _dt.timedelta(days=i)) for i in range(6, -1, -1)]
+                for day in days:
+                    day_str = day.strftime("%Y-%m-%d")
+                    day_apps = [a for a in apps if a.get("date", "").startswith(day_str)]
+                    applied = len(day_apps)
+                    success = len([a for a in day_apps if a.get("status") == "SUCCESS"])
+                    trend.append({
+                        "name": day.strftime("%a"),
+                        "applied": applied,
+                        "success": success
+                    })
+                self.wfile.write(json.dumps(trend).encode("utf-8"))
+            except Exception as e:
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+            return
+
         # 3. Default: Serve HTML UI
         if self.path == "/" or self.path == "/index.html":
             self.send_response(200)
@@ -148,6 +787,324 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
         self.send_error(404, "File not found")
 
     def do_POST(self):
+        # Save settings configuration
+        if self.path == "/api/settings":
+            content_length = int(self.headers['Content-Length'])
+            post_data = self.rfile.read(content_length)
+            try:
+                data = json.loads(post_data.decode("utf-8"))
+                config_path = "storage/config.json"
+                
+                os.makedirs(os.path.dirname(config_path), exist_ok=True)
+                if os.path.exists(config_path):
+                    with open(config_path, "r", encoding="utf-8") as f:
+                        config_data = json.load(f)
+                else:
+                    config_data = {}
+                
+                # Merge incoming updates using nested updater
+                update_config_from_flat(config_data, data)
+                
+                with open(config_path, "w", encoding="utf-8") as f:
+                    json.dump(config_data, f, indent=4)
+                    
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": True}).encode("utf-8"))
+                return
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode("utf-8"))
+                return
+
+        # Save profiles configuration
+        if self.path == "/api/profiles":
+            content_length = int(self.headers['Content-Length'])
+            post_data = self.rfile.read(content_length)
+            try:
+                data = json.loads(post_data.decode("utf-8"))
+                # Flatten to database structure
+                flat = flatten_profile_for_db(data)
+                db.save_profile(flat, 'default')
+                
+                # Sync to file system config
+                full_profile = db.get_profile('default')
+                sync_profile_to_json(full_profile)
+                
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": True}).encode("utf-8"))
+                return
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode("utf-8"))
+                return
+
+        # Resume file upload endpoint
+        if self.path == "/api/resume/upload":
+            try:
+                content_type = self.headers.get("Content-Type", "")
+                content_length = int(self.headers.get("Content-Length", 0))
+                body = self.rfile.read(content_length)
+
+                # Parse boundary for multipart
+                if "multipart/form-data" in content_type:
+                    import email.parser
+                    import email.policy
+                    boundary = None
+                    for part in content_type.split(";"):
+                        part = part.strip()
+                        if part.startswith("boundary="):
+                            boundary = part[9:].strip('"')
+                            break
+                    if not boundary:
+                        raise ValueError("No boundary found in Content-Type")
+
+                    # Parse multipart body manually
+                    raw = b"--" + boundary.encode() + b"\r\n" + body
+                    parts = body.split(b"--" + boundary.encode())
+                    file_data = None
+                    orig_filename = "resume_uploaded.pdf"
+                    for part in parts:
+                        if b"filename=" in part:
+                            header_end = part.find(b"\r\n\r\n")
+                            if header_end == -1:
+                                continue
+                            headers_raw = part[:header_end].decode("utf-8", errors="replace")
+                            file_content = part[header_end + 4:]
+                            # Strip trailing boundary markers
+                            if file_content.endswith(b"\r\n"):
+                                file_content = file_content[:-2]
+                            for h in headers_raw.split("\r\n"):
+                                if "filename=" in h:
+                                    import re as _re
+                                    m = _re.search(r'filename="([^"]+)"', h)
+                                    if m:
+                                        orig_filename = m.group(1)
+                            file_data = file_content
+                            break
+
+                    if not file_data:
+                        raise ValueError("No file data found in upload")
+
+                    # Validate extension
+                    ext = orig_filename.rsplit(".", 1)[-1].lower() if "." in orig_filename else ""
+                    if ext not in ("pdf", "docx"):
+                        raise ValueError(f"Only PDF and DOCX files are allowed, got: .{ext}")
+
+                    os.makedirs("storage/input", exist_ok=True)
+                    save_path = os.path.join("storage", "input", f"resume.{ext}")
+                    with open(save_path, "wb") as _f:
+                        _f.write(file_data)
+
+                    # Update profile DB with new resume path
+                    try:
+                        db.save_profile({"resume_path": save_path}, "default")
+                    except Exception:
+                        pass
+
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.end_headers()
+                    self.wfile.write(json.dumps({
+                        "success": True,
+                        "path": save_path,
+                        "filename": orig_filename,
+                        "size": len(file_data)
+                    }).encode("utf-8"))
+                    return
+                else:
+                    raise ValueError("Expected multipart/form-data upload")
+            except Exception as e:
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode("utf-8"))
+                return
+
+        # 1. Start agent execution loop
+        if self.path == "/api/agent/start":
+            print("Start button clicked")
+            print("Creating JobAppAgent")
+            sys.stdout.flush()
+            import shared.agent_state as agent_state
+            if agent_state.agent_status == "STOPPED":
+                agent_state.agent_status = "STARTING"
+                
+                import threading
+                import asyncio
+                from engine.agent import JobAppAgent
+                
+                def start_loop():
+                    import logging as _log
+                    _sl = _log.getLogger("platform.agent")
+                    loop = asyncio.new_event_loop()
+                    asyncio.set_event_loop(loop)
+                    agent_state.agent_loop = loop
+                    
+                    try:
+                        agent_state.last_error = None
+                        agent_state.agent_instance = JobAppAgent()
+                        
+                        # Prevent redundant dashboard subprocess triggers
+                        agent_state.agent_instance.start_dashboard = lambda: None
+                        agent_state.agent_instance.stop_dashboard = lambda: None
+                        
+                        _sl.info(f"[TRACE] start_loop: calling run(). agent_status={agent_state.agent_status!r}, id(agent_state)={id(agent_state)}")
+                        loop.run_until_complete(agent_state.agent_instance.run())
+                        _sl.info(f"[TRACE] start_loop: run() completed normally. agent_status={agent_state.agent_status!r}")
+                    except asyncio.CancelledError:
+                        _sl.info(f"[TRACE] start_loop: run() was cancelled. agent_status={agent_state.agent_status!r}")
+                    except Exception as e:
+                        import traceback
+                        from datetime import datetime
+                        tb_str = traceback.format_exc()
+                        print(f"Exception in agent thread run:\n{tb_str}")
+                        sys.stdout.flush()
+                        agent_state.last_error = tb_str
+                        try:
+                            os.makedirs("storage/logs", exist_ok=True)
+                            with open("storage/logs/agent_error.log", "a", encoding="utf-8") as _f:
+                                _f.write(f"=== {datetime.now()} ===\n{tb_str}\n")
+                        except Exception:
+                            pass
+                        _sl.info(f"[TRACE] start_loop: run() raised Exception: {e!r}. agent_status={agent_state.agent_status!r}")
+                    finally:
+                        _sl.info(f"[TRACE] dashboard start_loop finally executing. agent_status={agent_state.agent_status!r}, id(agent_state)={id(agent_state)}")
+                        agent_state.agent_status = "STOPPED"
+                        _sl.info(f"[TRACE] dashboard start_loop finally: wrote agent_status='STOPPED'")
+                        agent_state.agent_loop = None
+                        agent_state.agent_instance = None
+                
+                agent_state.agent_thread = threading.Thread(target=start_loop, daemon=True)
+                agent_state.agent_thread.start()
+                
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(json.dumps({"success": True, "status": agent_state.agent_status}).encode("utf-8"))
+            return
+
+        # 2. Pause agent loop
+        if self.path == "/api/agent/pause":
+            import shared.agent_state as agent_state
+            if agent_state.agent_status == "RUNNING":
+                agent_state.agent_status = "PAUSED"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(json.dumps({"success": True, "status": agent_state.agent_status}).encode("utf-8"))
+            return
+
+        # 3. Resume paused agent loop
+        if self.path == "/api/agent/resume":
+            import shared.agent_state as agent_state
+            if agent_state.agent_status == "PAUSED":
+                agent_state.agent_status = "RUNNING"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(json.dumps({"success": True, "status": agent_state.agent_status}).encode("utf-8"))
+            return
+
+        # 4. Stop executing agent loop
+        if self.path == "/api/agent/stop":
+            import shared.agent_state as agent_state
+            import asyncio
+            agent_state.agent_status = "STOPPING"
+            
+            # Cancel all running tasks inside asyncio loop
+            if agent_state.agent_loop:
+                try:
+                    for task in asyncio.all_tasks(agent_state.agent_loop):
+                        task.cancel()
+                except Exception as e:
+                    import traceback
+                    traceback.print_exc()
+                    raise e
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(json.dumps({"success": True, "status": agent_state.agent_status}).encode("utf-8"))
+            return
+
+        # 5. Clear metrics or database tables
+        if self.path == "/api/maintenance":
+            content_length = int(self.headers['Content-Length'])
+            post_data = self.rfile.read(content_length)
+            try:
+                data = json.loads(post_data.decode("utf-8"))
+                action = data.get("action")
+                
+                if action == "clear_dashboard":
+                    db.clear_dashboard_stats()
+                elif action == "clear_queue":
+                    db.clear_queue()
+                elif action == "clear_logs":
+                    log_paths = ["storage/logs/app.log", "storage/logs/agent.log", "storage/logs/application.log", "storage/logs/errors.log"]
+                    for path in log_paths:
+                        if os.path.exists(path):
+                            with open(path, "w", encoding="utf-8") as f:
+                                f.write("")
+                elif action == "clear_cache":
+                    import shutil
+                    if os.path.exists("storage/temp"):
+                        shutil.rmtree("storage/temp")
+                        os.makedirs("storage/temp", exist_ok=True)
+                elif action == "clear_session":
+                    import shutil
+                    if os.path.exists("storage/edge-profile-default"):
+                        shutil.rmtree("storage/edge-profile-default", ignore_errors=True)
+                elif action == "factory_reset":
+                    db.factory_reset()
+                elif action == "open_logs_folder":
+                    logs_dir = os.path.abspath("storage/logs")
+                    os.makedirs(logs_dir, exist_ok=True)
+                    if sys.platform == "win32":
+                        os.startfile(logs_dir)
+                    else:
+                        import subprocess
+                        subprocess.run(["open", logs_dir] if sys.platform == "darwin" else ["xdg-open", logs_dir])
+                elif action == "export_logs":
+                    import shutil
+                    logs_file = os.path.abspath("storage/logs/application.log")
+                    if os.path.exists(logs_file):
+                        desktop_dir = os.path.join(os.path.expanduser("~"), "Desktop")
+                        dest_path = os.path.join(desktop_dir, "Antigravity_AI_Logs.txt") if os.path.exists(desktop_dir) else "Antigravity_AI_Logs.txt"
+                        shutil.copy(logs_file, dest_path)
+                    else:
+                        raise FileNotFoundError("Log file not found inside storage/logs/")
+                     
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": True}).encode("utf-8"))
+                return
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode("utf-8"))
+                return
+
         if self.path == "/api/action":
             content_length = int(self.headers['Content-Length'])
             post_data = self.rfile.read(content_length)
@@ -837,7 +1794,9 @@ def run_server():
     handler = DashboardHandler
     socketserver.TCPServer.allow_reuse_address = True
     with socketserver.TCPServer(("", PORT), handler) as httpd:
-        print(f"Upgraded Dashboard Server running on http://localhost:{PORT}")
+        print("Dashboard Server Started")
+        print("Waiting for user action...")
+        sys.stdout.flush()
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:

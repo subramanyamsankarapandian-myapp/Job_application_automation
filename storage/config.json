@@ -13,8 +13,8 @@
     "typing_delay_ms": 50,
     "max_daily_applications": 100,
     "working_hours": {
-      "start": "09:00",
-      "end": "18:00"
+      "start": "00:00",
+      "end": "23:59"
     }
   },
   "search": {
